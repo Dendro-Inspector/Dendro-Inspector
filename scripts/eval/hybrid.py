@@ -8,7 +8,8 @@ Per unit, through the configured providers exactly as an inspection reaches them
   environment variable named by ``--plantnet-key-env`` (default PLANTNET_API_KEY) at request
   time and is never written, printed or recorded. Each reply is kept in
   ``<out>/plantnet/<photo sha256>.json``; ``--plantnet-cache DIR`` reads earlier replies from
-  ``DIR/<photo sha256>.json`` first, so a photograph is never sent twice.
+  ``DIR/<photo sha256>.json`` first and adds new replies there, so a photograph is never
+  sent twice, also across runs that share the cache.
 * Verify: the graph up to candidate generation on the primary model, then the card check.
 * Deep: the full graph, as an unchanged inspection, on the configured models. Run the script
   once per Deep arm (e.g. Foundry, then Vibe) with a separate ``--out``; never merge arms.
@@ -150,10 +151,16 @@ class PlantNet:
         async with self.gate:
             reply = await asyncio.to_thread(self._post, body, boundary)
             self.sent += 1
-        self.out.mkdir(parents=True, exist_ok=True)
-        (self.out / f"{sha}.json").write_text(
-            json.dumps(reply, ensure_ascii=False) + "\n", encoding="utf-8"
-        )
+        text = json.dumps(reply, ensure_ascii=False) + "\n"
+        # The run's own copy, and the shared cache when one is given, so another run (a
+        # second Deep arm the same day) reuses the reply instead of sending the photo again.
+        for folder in (self.out, self.cache):
+            if folder is None:
+                continue
+            folder.mkdir(parents=True, exist_ok=True)
+            temp = folder / f"{sha}.{uuid.uuid4().hex}.writing"
+            temp.write_text(text, encoding="utf-8")
+            temp.replace(folder / f"{sha}.json")
         return reply
 
 
@@ -239,7 +246,8 @@ async def run(args: argparse.Namespace) -> int:
 
     config = load_config()
     domain = load_domain_prompt(resolve_prompt_path(ROOT, config.prompts.domain_prompt_path))
-    sha = commit_sha()
+    # Inside the batch image there is no .git; the image records its commit in the env.
+    sha = commit_sha() or os.environ.get("DENDRO_CODE_COMMIT_SHA") or None
     probe = build_context(config, root=ROOT, case_id="identity")
     primary = probe.providers.get(Role.PRIMARY)
     extractor = f"{primary.adapter_name}:{primary.model}"

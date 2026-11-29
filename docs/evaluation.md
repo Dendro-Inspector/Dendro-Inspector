@@ -925,6 +925,27 @@ Records use the stored-case layout and add `result.hybrid`:
 also ran. Plans, resume rules and setup failures work as for arm V. The cascade changes no
 inspection default.
 
+### Daily on AKS
+
+`scripts/batch/run_daily_hybrid.py` runs the cascade once a day per Deep arm on the cluster.
+The control function starts one Job per arm, with that arm's routes: Foundry from the live
+ConfigMap, or Vibe through the agent bridge. Each Job:
+
+- takes a labelled dataset on the results share, `_datasets/<HYBRID_DATASET>/`, in an order
+  seeded by the day;
+- runs the cascade;
+- grades the run against the dataset's labels.
+
+Pl@ntNet replies are shared by photograph hash in `_hybrid/plantnet-cache/`. A photograph is
+identified once, so the second arm of a day spends no requests, and neither do later days on
+the same photographs. The service's daily quota is the hard stop: a refusal ends the run,
+and the run is recorded as stopped on quota.
+
+Records go to `_hybrid/<run>/`, one line per run to `_daily/hybrid-history.jsonl`. The
+leading underscore keeps them out of the results database's inspection tables. Use neutral
+unit IDs and file names (`u01/photo-1.jpg`), with the genus only in `units.json`: an agent
+bridge's prompt can carry photograph paths.
+
 ## Measuring cost and latency
 
 The suite measures what the system concludes. It says nothing about what a run costs or how
