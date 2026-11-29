@@ -866,6 +866,65 @@ changed arm V record, and refuses a folder holding another run's records. `--rep
 a record made under other rules (`rules_changed`) or from another input (`input_changed`)
 instead of re-deciding it as if it were current.
 
+## Hybrid cascade: Pl@ntNet, then the cards, then the graph (evaluation only)
+
+The cascade asks whether Dendro adds identifications to Pl@ntNet without adding wrong ones.
+Per unit, three stages run in order, each only when the one before it named nothing
+([`hybrid.py`](../src/dendro_inspector/evaluation/hybrid.py)):
+
+- **Fast.** Pl@ntNet identifies every photograph on its own (`v2/identify/all`,
+  `organs=auto`, five results, a copy at most 1600 px on the long edge with no embedded
+  metadata). The unit is named with the genus of the photograph Pl@ntNet scored highest
+  when that score reaches the threshold (0.7 by default). A tie goes to the earlier
+  photograph.
+- **Verify.** The graph's first stages run as in arm V (input guard, planner, evidence
+  extractor, evidence quality). The candidates are every genus Pl@ntNet listed on any
+  photograph with a score at or above the floor (0.0 by default). Each candidate is checked
+  against its cards with arm V's own check. The unit is named only when exactly one
+  candidate genus is confirmed and no card of it is contradicted on that organism. By
+  default the evidence must also show one organism (`--any-organism` lifts that). No model
+  names the tree in this stage. Abstention reasons: `none_confirmed`,
+  `several_confirmed`, `several_organisms`, `no_card_for_any_candidate`, `no_candidates`,
+  `evidence_insufficient`, `no_evidence`.
+- **Deep.** The full graph runs as an unchanged inspection on a fresh context, and its
+  answer is the unit's answer. The graph cannot resume from an intermediate state, so Deep
+  extracts the evidence again: the Verify stage is an overhead on every unit it cannot
+  name, and each stage's tokens and wall time are recorded separately so the cost of the
+  whole cascade is counted.
+
+```bash
+# the full cascade; the Deep arm is whatever the environment configures
+PLANTNET_API_KEY=... python scripts/eval/hybrid.py --units units.json --out runs/<name>
+# reuse earlier Pl@ntNet replies (DIR/<photo sha256>.json) instead of sending again
+python scripts/eval/hybrid.py --units units.json --out runs/<name> --plantnet-cache DIR
+# stop before Deep, or run Verify alone (the Fast answer is then recorded, not taken)
+python scripts/eval/hybrid.py --units units.json --out runs/<name> --stages fast,verify
+# re-decide Fast and Verify offline from the recorded replies and evidence
+python scripts/eval/hybrid.py --replay runs/<name>
+# outcomes by the stage that answered (labels: {"unit_id": "genus"})
+python scripts/eval/hybrid.py --report runs/<name> --labels labels.json
+```
+
+Run the script once per Deep arm (for example Foundry, then Vibe) into separate folders,
+and grade them separately. The Pl@ntNet key is read from the environment at request time
+and is never written to a record, a log or the reply cache. Requests go one at a time (the
+service's remaining-requests count lags under concurrency). A quota refusal (HTTP 429) stops
+the run and leaves the remaining units not run, to resume later. A reply read from the
+cache is recorded as reused, not as a request.
+
+Records use the stored-case layout and add `result.hybrid`:
+- Pl@ntNet's raw replies per photograph;
+- the Fast decision;
+- the Verify candidates, card checks and decision, with the Verify trace;
+- the Deep response;
+- tokens and wall time per stage;
+- the run identity: commit, configuration, card and prompt hashes, image edge, models,
+  threshold, floor, organism rule, stages and the Pl@ntNet request settings.
+
+`result.trace` holds the last graph walk; the Verify trace stays with its stage when Deep
+also ran. Plans, resume rules and setup failures work as for arm V. The cascade changes no
+inspection default.
+
 ## Measuring cost and latency
 
 The suite measures what the system concludes. It says nothing about what a run costs or how
