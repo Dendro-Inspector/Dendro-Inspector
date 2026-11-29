@@ -12,6 +12,14 @@ get entries.
 
 ### Added
 
+- **Daily hybrid cascade on AKS.** `scripts/batch/run_daily_hybrid.py` runs the evaluation
+  cascade (Pl@ntNet, then the card check, then the graph) over a labelled dataset on the
+  results share, one Job per Deep arm. It grades each run against the labels and appends a
+  line to `_daily/hybrid-history.jsonl`. Pl@ntNet replies are cached on the share by
+  photograph hash, so a photograph is sent once; the service's daily quota is the hard stop.
+  The batch image now ships `scripts/eval/`. `scripts/eval/hybrid.py` records the image's
+  commit when it has no git checkout, and adds new Pl@ntNet replies to the shared cache.
+
 - **Hybrid cascade, evaluation only.** `scripts/eval/hybrid.py` runs a unit through
   Pl@ntNet first, then a card check of Pl@ntNet's candidate genera on the graph's own
   evidence (no model names the tree), then the full graph, stopping at the first stage that

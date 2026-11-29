@@ -24,6 +24,8 @@ COPY prompts/ prompts/
 COPY knowledge/ knowledge/
 COPY evals/ evals/
 COPY scripts/batch/ scripts/batch/
+# Evaluation arms the daily jobs run (scripts/batch/run_daily_hybrid.py).
+COPY scripts/eval/ scripts/eval/
 USER 10001
 ENTRYPOINT ["dendro"]
 CMD ["--help"]
