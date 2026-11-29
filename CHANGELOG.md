@@ -12,6 +12,13 @@ get entries.
 
 ### Added
 
+- **Hybrid cascade, evaluation only.** `scripts/eval/hybrid.py` runs a unit through
+  Pl@ntNet first, then a card check of Pl@ntNet's candidate genera on the graph's own
+  evidence (no model names the tree), then the full graph, stopping at the first stage that
+  names it. Every stage's decision, tokens and wall time are recorded. Pl@ntNet's replies are
+  kept per photograph hash and can be reused, and `--replay` re-decides the first two stages
+  offline. Inspections are unchanged (`docs/evaluation.md`, "Hybrid cascade").
+
 - **Daily sample on the OpenAI allowance.** `scripts/batch/run_daily_sample.py`, started once
   a day on AKS by the control function, runs labelled units from `_datasets/known-units/` on
   the results share in a random order seeded by the day: one `gpt-5.4` unit, then as many
