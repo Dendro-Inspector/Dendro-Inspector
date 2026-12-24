@@ -1,0 +1,191 @@
+"""The loss audit counts what a stored run lost. It reads no label and changes nothing."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+from typer.testing import CliRunner
+
+from dendro_inspector.cli import app
+from dendro_inspector.evaluation.loss_audit import audit_paths, summarise
+from dendro_inspector.observability.evidence_history import packet_digest
+from dendro_inspector.schemas.candidates import CandidateProposal
+from dendro_inspector.schemas.evidence import EvidencePacket
+
+
+def _seen(observation_id, feature, value, image_id, **more):
+    return {
+        "observation_id": observation_id,
+        "subject_id": "tree",
+        "feature": feature,
+        "value": value,
+        "source": "image",
+        "image_id": image_id,
+        "visibility": "clear",
+        "reliability": "high",
+        **more,
+    }
+
+
+SMOOTH = _seen("obs-1", "bark.texture", "smooth_grey", "p1")
+LEAF = _seen("obs-2", "leaf.type", "broadleaf_simple", "p2", attachment="confirmed_attached")
+
+
+def _packet(*observations) -> EvidencePacket:
+    return EvidencePacket.model_validate(
+        {"subjects": [{"subject_id": "tree"}], "observations": observations}
+    )
+
+
+def _revision(index, packet, *, taxa=("fagus",), origin="extraction", photographs=("p1", "p2")):
+    proposal = CandidateProposal.model_validate(
+        {
+            "sets": [
+                {
+                    "subject_id": "tree",
+                    "candidates": [
+                        {
+                            "taxon": taxon,
+                            "resolution": "genus",
+                            "supporting_evidence_ids": ["obs-1"],
+                            "score": "moderate",
+                            "rank": rank,
+                        }
+                        for rank, taxon in enumerate(taxa, start=1)
+                    ],
+                }
+            ]
+        }
+    )
+    return {
+        "revision": index,
+        "origin": origin,
+        "effective": packet.model_dump(mode="json"),
+        "effective_sha256": packet_digest(packet),
+        "candidate_proposal": proposal.model_dump(mode="json"),
+        "photo_coverage": (
+            {"photos": [{"image_id": name, "status": "referenced"} for name in photographs]}
+            if origin == "extraction"
+            else None
+        ),
+    }
+
+
+@pytest.fixture
+def audit(tmp_path: Path, knowledge):
+    def _audit(*history, taxon=None, investigations=()):
+        decision = {"subject_id": "tree", "selected_taxon": taxon}
+        record = {
+            "case_id": "stored",
+            "result": {
+                "response": {"decisions": [decision]},
+                "trace": {
+                    "evidence_observations": [],
+                    "evidence_history": list(history),
+                    "investigations": list(investigations),
+                },
+            },
+        }
+        (tmp_path / "stored.json").write_text(json.dumps(record), encoding="utf-8")
+        (report,), skipped = audit_paths([tmp_path / "stored.json"], knowledge)
+        assert skipped == ()
+        return report
+
+    return _audit
+
+
+def test_a_photograph_is_unread_until_an_observation_names_it(audit):
+    report = audit(_revision(1, _packet(SMOOTH), photographs=("p1", "p2", "p3")))
+    assert report.photographs == 3
+    assert report.unread_photographs == ("p2", "p3")
+
+
+def test_what_a_correction_did_not_bring_back_is_lost(audit):
+    report = audit(_revision(1, _packet(SMOOTH, LEAF)), _revision(2, _packet(SMOOTH)))
+    assert report.readings_lost_in_correction == ("p2:leaf.type=broadleaf_simple",)
+    assert report.photographs_lost_in_correction == ("p2",)
+
+
+def test_a_reading_two_looks_dispute_is_withdrawn_and_not_lost(audit):
+    disputed = _packet({**SMOOTH, "visibility": "obscured", "reliability": "low"}, LEAF)
+    report = audit(
+        _revision(1, _packet(SMOOTH, LEAF)), _revision(2, disputed, origin="investigation")
+    )
+    assert report.readings_lost_in_correction == ()
+
+
+def test_each_hypothesis_is_lost_in_one_place(audit):
+    report = audit(_revision(1, _packet(LEAF), taxa=("fagus",)))
+    assert "tree:fagus" in report.proposed_and_refused
+    opened = audit(_revision(1, _packet(SMOOTH), taxa=("quercus",)))
+    assert "tree:fagus" in opened.opened_and_not_proposed
+    assert "tree:quercus" in opened.proposed_and_refused
+
+
+def test_a_question_counts_only_for_an_organ_somebody_saw(audit):
+    unseen = audit(_revision(1, _packet(SMOOTH)))
+    seen = audit(_revision(1, _packet(SMOOTH, LEAF)))
+    assert "tree:leaf.shape" not in unseen.open_on_a_visible_organ
+    assert "tree:leaf.shape" in seen.open_on_a_visible_organ
+
+
+def test_a_name_on_one_photograph_counts_only_where_there_were_more(audit):
+    alone = _revision(1, _packet(SMOOTH), photographs=("p1",))
+    several = _revision(1, _packet(SMOOTH, LEAF))
+    twice = _revision(1, _packet(SMOOTH, {**SMOOTH, "observation_id": "obs-3", "image_id": "p2"}))
+    assert audit(alone, taxon="fagus").named_from_one_photograph == ()
+    assert audit(several, taxon="fagus").named_from_one_photograph == ("tree",)
+    assert audit(several).named_from_one_photograph == ()
+    assert audit(twice, taxon="fagus").named_from_one_photograph == ()
+
+
+def test_readings_that_cannot_describe_one_tree_are_counted(audit):
+    rough = _seen("obs-3", "bark.texture", "coarse_furrowed", "p2")
+    report = audit(_revision(1, _packet(SMOOTH, rough)))
+    assert report.conflicting_readings == ("tree:bark.texture",)
+
+
+def test_looks_are_counted_by_what_they_did(audit):
+    entry = {"check_id": "c1-1", "subject_id": "tree", "feature": "trunk.form", "image_id": "p1"}
+    look = {
+        "round_index": 1,
+        "applied": True,
+        "ledger": [{**entry, "effect": "added"}, {**entry, "effect": "not_resolved"}],
+    }
+    report = audit(_revision(1, _packet(SMOOTH)), investigations=[look])
+    assert summarise([report])["looks"] == {"added": 1, "not_resolved": 1}
+
+
+def test_a_run_that_never_decided_is_not_counted_as_unnamed(audit, tmp_path, knowledge):
+    audit(_revision(1, _packet(SMOOTH)))
+    record = json.loads((tmp_path / "stored.json").read_text(encoding="utf-8"))
+    del record["result"]["response"]
+    (tmp_path / "failed.json").write_text(json.dumps(record), encoding="utf-8")
+    (tmp_path / "notes.json").write_text("[]", encoding="utf-8")
+    (tmp_path / "broken.json").write_text("{", encoding="utf-8")
+    reports, skipped = audit_paths([tmp_path], knowledge)
+    summary = summarise(reports)
+    assert (summary["records"], summary["records_without_a_name"]) == (1, 1)
+    assert summary["records_without_a_decision"] == 1
+    assert [Path(name).name for name in skipped] == ["broken.json", "notes.json"]
+
+
+def test_the_command_prints_the_counts_and_writes_the_records(
+    audit, tmp_path, monkeypatch, repo_root
+):
+    audit(_revision(1, _packet(SMOOTH, LEAF)))
+    monkeypatch.chdir(repo_root)
+    out = tmp_path / "out" / ".." / "report.json"
+    (tmp_path / "out").mkdir()
+    result = CliRunner().invoke(
+        app, ["loss-audit", str(tmp_path / "stored.json"), "--json-out", str(out)]
+    )
+    assert result.exit_code == 0, result.output
+    assert "records: 1 (1 without a name)" in result.output
+    written = json.loads(out.read_text(encoding="utf-8"))
+    assert written["records"][0]["case_id"] == "stored"
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    assert CliRunner().invoke(app, ["loss-audit", str(empty)]).exit_code == 1

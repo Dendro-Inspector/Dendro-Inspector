@@ -3,7 +3,7 @@
 - **Status:** Current
 - **Owner:** Dendro Inspector maintainers
 - **Date:** 2026-11-20
-- **Last-verified:** 2026-09-05
+- **Last-verified:** 2026-12-24
 
 ```bash
 dendro eval --suite public            # summary
@@ -650,6 +650,32 @@ and the block, are in [`AGENTS.md` §16](../AGENTS.md#16-benchmark-governance).
 This suite (`evals/public/`) is a **conformance and regression** suite, not an accuracy
 benchmark. Adding a public case for a newly-understood failure class is expected and is not
 overfitting: the fixtures are synthetic and the case documents a rule rather than an answer.
+
+### Replay of an investigated run
+
+A run made with an [investigation](model-roles.md#adaptive-investigation-experimental)
+enabled replays under `--settings recorded --reviews recorded`: the recorded plans and probe
+reports are checked and merged again by today's code, so a change to those rules shows up
+offline. A neutral replay starts from the evidence the investigation left and makes no look.
+Traces recorded with it off cannot show what an investigation would have found. Nobody made
+the looks, and no replay can invent them.
+
+## Count what stored runs lost
+
+```bash
+dendro loss-audit runs/saved/cases --json-out runs/losses.json
+```
+
+Reads stored traces, without labels and without a model, and counts where a hypothesis or a
+piece of evidence dropped out: photographs no observation names, readings and photographs a
+correction did not bring back, hypotheses refused by their card, cards the evidence opens
+and nobody proposed, telling features unread on an organ in view, names resting on one
+photograph of several, and readings that cannot describe one tree. When a trace has an
+investigation, it also counts what the looks did. `--json-out` lists the items per record.
+
+The counts describe runs, not answers. A loss is not an error, a record without one can be
+wrong, and a lower count after a change does not show a better answer. Use it to choose what
+to look into, and labelled held-out runs to decide.
 
 ## The held-out set
 

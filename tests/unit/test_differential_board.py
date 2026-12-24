@@ -1,0 +1,209 @@
+"""What code tells the investigator is open, from the shipped cards and nothing else."""
+
+from __future__ import annotations
+
+import pytest
+
+from dendro_inspector.knowledge.blinding import names_a_taxon, taxon_names
+from dendro_inspector.knowledge.differential import MAX_QUESTIONS_PER_SUBJECT, build_board
+from dendro_inspector.schemas.candidates import Candidate, CandidateSet, SupportStrength
+from dendro_inspector.schemas.evidence import (
+    AttachmentStatus,
+    EvidencePacket,
+    Observation,
+    ObservationSource,
+    Reliability,
+    Subject,
+    Visibility,
+    requires_wood_surface,
+)
+from dendro_inspector.schemas.investigation import HypothesisStatus, RaisedHypothesis
+from dendro_inspector.schemas.taxon import Resolution
+
+
+def _seen(observation_id, feature, value, image_id="p1", subject_id="tree"):
+    return Observation(
+        observation_id=observation_id,
+        subject_id=subject_id,
+        feature=feature,
+        value=value,
+        source=ObservationSource.IMAGE,
+        image_id=image_id,
+        visibility=Visibility.CLEAR,
+        reliability=Reliability.HIGH,
+        attachment=(
+            AttachmentStatus.CONFIRMED_ATTACHED
+            if feature.split(".")[0] in {"leaf", "fruit"}
+            else None
+        ),
+    )
+
+
+def _ranked(subject_id, *taxa):
+    return CandidateSet(
+        subject_id=subject_id,
+        candidates=tuple(
+            Candidate(
+                taxon=taxon,
+                resolution=Resolution.GENUS,
+                supporting_evidence_ids=(),
+                score=SupportStrength.WEAK,
+                rank=rank,
+            )
+            for rank, taxon in enumerate(taxa, start=1)
+        ),
+    )
+
+
+def _board(knowledge, observations, *, proposed=(), admitted=(), raised=(), subjects=("tree",)):
+    packet = EvidencePacket(
+        subjects=tuple(Subject(subject_id=s) for s in subjects), observations=observations
+    )
+    return build_board(
+        packet,
+        knowledge,
+        image_ids=("p1", "p2", "p3"),
+        proposed=proposed,
+        admitted=admitted,
+        raised=raised,
+    )
+
+
+SMOOTH = _seen("obs-1", "bark.texture", "smooth_grey")
+LEAF = _seen("obs-2", "leaf.type", "broadleaf_simple", "p2")
+
+
+class TestHypotheses:
+    def test_each_states_where_it_stands(self, knowledge):
+        ranked = _ranked("tree", "fagus", "quercus", "zelkova")
+        board = _board(
+            knowledge,
+            (SMOOTH,),
+            proposed=(ranked,),
+            admitted=(_ranked("tree", "fagus"),),
+            raised=(RaisedHypothesis(subject_id="tree", taxon="carpinus", reason="Smooth."),),
+        )
+        standing = {view.taxon: view.status for view in board.hypotheses}
+        # Other cards the smooth bark opens are listed as well, all of them unproposed.
+        assert {t: standing[t] for t in ("fagus", "quercus", "zelkova", "carpinus")} == {
+            "fagus": HypothesisStatus.ADMITTED,
+            "quercus": HypothesisStatus.NOT_ADMITTED,
+            "zelkova": HypothesisStatus.NO_CARD,
+            "carpinus": HypothesisStatus.NOT_PROPOSED,
+        }
+
+    def test_a_card_the_evidence_opens_is_listed_though_nobody_proposed_it(self, knowledge):
+        board = _board(knowledge, (SMOOTH,), proposed=(_ranked("tree", "quercus"),))
+        (beech,) = [view for view in board.hypotheses if view.taxon == "fagus"]
+        assert beech.status is HypothesisStatus.NOT_PROPOSED
+        assert beech.distinguishing_evidence_ids == ("obs-1",)
+
+    def test_subjects_are_kept_apart(self, knowledge):
+        other = _seen("obs-9", "leaf.type", "compound_pinnate", "p3", "neighbour")
+        board = _board(
+            knowledge,
+            (SMOOTH, other),
+            admitted=(_ranked("tree", "fagus"), _ranked("neighbour", "fraxinus")),
+            subjects=("tree", "neighbour"),
+        )
+        ash = [view.subject_id for view in board.hypotheses if view.taxon == "fraxinus"]
+        assert ash == ["neighbour"]
+        assert all(
+            "fraxinus" not in question.bears_on
+            for question in board.questions
+            if question.subject_id == "tree"
+        )
+
+
+class TestQuestions:
+    def test_a_distinguishing_feature_of_a_photographed_organ_comes_first(self, knowledge):
+        board = _board(knowledge, (SMOOTH, LEAF), admitted=(_ranked("tree", "fagus", "carpinus"),))
+        first = board.questions[0]
+        assert first.feature == "leaf.shape"
+        assert first.organ_seen_on == ("p2",)
+        assert {"fagus", "carpinus"} <= set(first.bears_on)
+
+    def test_a_trusted_reading_closes_the_question_and_a_failed_one_does_not(self, knowledge):
+        admitted = (_ranked("tree", "fagus", "carpinus"),)
+        read = _seen("obs-3", "leaf.shape", "oval_entire_wavy_margin", "p2")
+        failed = _seen("obs-3", "leaf.shape", "not_visible", "p2")
+        closed = _board(knowledge, (SMOOTH, LEAF, read), admitted=admitted)
+        still_open = _board(knowledge, (SMOOTH, LEAF, failed), admitted=admitted)
+        assert "leaf.shape" not in {q.feature for q in closed.questions}
+        assert "leaf.shape" in {q.feature for q in still_open.questions}
+
+    def test_they_are_bounded(self, knowledge):
+        everything = _ranked("tree", *knowledge.available_taxon_ids())
+        board = _board(knowledge, (SMOOTH,), admitted=(everything,))
+        assert len(board.questions) == MAX_QUESTIONS_PER_SUBJECT
+
+    def test_no_hypothesis_leaves_nothing_to_ask(self, knowledge):
+        assert _board(knowledge, ()).questions == ()
+
+
+class TestWhatTheStandingRestsOn:
+    def test_two_readings_of_one_photograph_are_one_witness(self, knowledge):
+        same_photo = _seen("obs-2", "bark.texture", "smooth_grey")
+        other_photo = _seen("obs-3", "bark.texture", "smooth_grey", "p2")
+        once = _board(knowledge, (SMOOTH, same_photo))
+        twice = _board(knowledge, (SMOOTH, same_photo, other_photo))
+        assert {row.photographs_agreeing for row in once.pivotal} == {1}
+        assert {row.photographs_agreeing for row in twice.pivotal} == {2}
+
+    def test_a_contradiction_is_named_with_the_hypothesis_it_speaks_against(self, knowledge):
+        serrate = _seen("obs-3", "leaf.shape", "oval_serrate_strong_veins", "p2")
+        board = _board(knowledge, (SMOOTH, serrate), admitted=(_ranked("tree", "fagus"),))
+        (row,) = [row for row in board.pivotal if row.observation_id == "obs-3"]
+        assert "fagus" in row.contradicts
+
+
+class TestConflicts:
+    def test_photographs_that_cannot_both_be_right_are_put_as_a_question(self, knowledge):
+        rough = _seen("obs-3", "bark.texture", "coarse_furrowed", "p3")
+        (conflict,) = _board(knowledge, (SMOOTH, rough)).conflicts
+        assert conflict.feature == "bark.texture"
+        assert conflict.image_ids == ("p1", "p3")
+
+    def test_a_general_and_a_narrower_word_do_not_conflict(self, knowledge):
+        rows = [(row.feature, row.value, row.broader) for row in knowledge.vocabulary().refinements]
+        feature, narrow, broad = next(
+            row for row in rows if not requires_wood_surface(row[0]) and "colour" not in row[0]
+        )
+        board = _board(
+            knowledge, (_seen("obs-1", feature, narrow), _seen("obs-2", feature, broad, "p2"))
+        )
+        assert board.conflicts == ()
+
+
+def test_photographs_nothing_was_read_from_are_listed(knowledge):
+    assert _board(knowledge, (SMOOTH,)).unread_image_ids == ("p2", "p3")
+
+
+class TestNamesThatWouldGiveTheAnswerAway:
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "smooth like a beech",
+            "typical Fagus trunk",
+            "between the oaks",
+            "beeches on the left",
+            "horse chestnut leaf",
+            "leaf of Zelkova",
+            "стовбур бука",
+        ],
+    )
+    def test_are_caught(self, knowledge, text):
+        assert names_a_taxon(text, taxon_names(knowledge, ("zelkova_serrata",)))
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "lower trunk, left of the path",
+            "white patches above the fork",
+            "black furrows at chest height",
+            "silver-grey zone near the top",
+            "twig at the upper right edge",
+        ],
+    )
+    def test_plain_places_are_not(self, knowledge, text):
+        assert not names_a_taxon(text, taxon_names(knowledge))

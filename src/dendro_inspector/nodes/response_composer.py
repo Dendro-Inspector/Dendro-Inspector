@@ -40,6 +40,7 @@ from dendro_inspector.schemas.decisions import (
     ValidatedIdentity,
 )
 from dendro_inspector.schemas.evidence import ScaleQuality
+from dendro_inspector.schemas.investigation import LedgerEffect
 from dendro_inspector.schemas.reference import ReferenceStatus
 from dendro_inspector.schemas.reviews import FindingCategory
 from dendro_inspector.schemas.taxon import Confidence, Resolution
@@ -174,6 +175,10 @@ _REASON_PHRASE: dict[str, dict[str, str]] = {
         "scale_absent": "у кадрі немає масштабного орієнтира",
         "scale_approximate": "масштаб у кадрі лише приблизний",
         "abstained": ("система утрималася від сильнішого висновку; цей результат навмисно ширший"),
+        "spend_limit_investigation": (
+            "фотографії можна було переглянути ще раз, щоб розрізнити варіанти, але цього "
+            "не зроблено: вичерпано ліміт витрат на цю інспекцію"
+        ),
         "spend_limit_correction_retry": (
             "перевірка просила переглянути ознаки ще раз, але цього не зроблено: "
             "вичерпано ліміт витрат на цю інспекцію"
@@ -193,6 +198,10 @@ _REASON_PHRASE: dict[str, dict[str, str]] = {
         "scale_approximate": "scale in the frame is only approximate",
         "abstained": (
             "the run abstained; this verdict is deliberately broader than the evidence earned"
+        ),
+        "spend_limit_investigation": (
+            "the photographs could have been looked at again to tell the candidates apart and "
+            "were not: this inspection reached its spend limit"
         ),
         "spend_limit_correction_retry": (
             "review asked for a second look at the evidence and it was not run: this "
@@ -501,6 +510,24 @@ _ATTESTED_TEXT: dict[str, str] = {
     ),
 }
 
+#: The two looks an investigation compared, and what came of their disagreement.
+_CONTESTED_TEXT: dict[str, str] = {
+    "en": (
+        "{image}: two separate looks at {feature} disagreed ({first} / {second}), so neither "
+        "reading was counted in favour of any tree"
+    ),
+    "uk": (
+        "{image}: два окремі перегляди ознаки {feature} розійшлися ({first} / {second}), тому "
+        "жоден не зараховано на користь якоїсь породи"
+    ),
+}
+
+#: Added when the first of the two looks was trusted: see ``LedgerEntry.still_objects``.
+_STILL_OBJECTS_TEXT: dict[str, str] = {
+    "en": "; the first still counts against the trees it does not fit",
+    "uk": "; перший і далі свідчить проти порід, яким не відповідає",
+}
+
 #: At most this many open-world hypotheses are spelled out per subject.
 _MAX_OPEN_WORLD_LINES = 2
 
@@ -569,6 +596,29 @@ def _open_world_lines(decision: FinalDecision, locale: str) -> list[str]:
     return lines
 
 
+def _contested_lines(
+    decision: FinalDecision, state: GraphState | None, locale: str
+) -> tuple[str, ...]:
+    """Readings two looks disagreed about: a reader comparing photographs should know."""
+    return tuple(
+        _CONTESTED_TEXT.get(locale, _CONTESTED_TEXT["en"]).format(
+            image=entry.image_id,
+            feature=entry.feature,
+            first=entry.earlier_value,
+            second=entry.value,
+        )
+        + (
+            _STILL_OBJECTS_TEXT.get(locale, _STILL_OBJECTS_TEXT["en"])
+            if entry.still_objects
+            else ""
+        )
+        for record in (state.investigations if state is not None else ())
+        if record.applied
+        for entry in record.ledger
+        if entry.effect is LedgerEffect.CONTESTED and entry.subject_id == decision.subject_id
+    )
+
+
 def _limitations(
     decision: FinalDecision,
     state: GraphState | None,
@@ -614,6 +664,7 @@ def _limitations(
                 count=len(attested), evidence=", ".join(attested[:6])
             )
         )
+    items.extend(_contested_lines(decision, state, locale))
     items.extend(decision.unresolved_questions)
     if state is None or state.evidence is None:
         return tuple(items)

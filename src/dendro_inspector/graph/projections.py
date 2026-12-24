@@ -10,7 +10,9 @@ subjects, observations, or photographs a reviewer is allowed to inspect. Narrowi
 in a separate policy change with an evaluation delta attached.
 
 An applied targeted review plan adds one thing and removes nothing: the open questions
-routing called this reviewer for. A plan that was only recorded adds nothing.
+routing called this reviewer for. An investigation adds the looks it made and what each did
+to the evidence, without the hypotheses they were made for. Either one, when it was only
+recorded, adds nothing.
 """
 
 from __future__ import annotations
@@ -116,4 +118,5 @@ def build_review_projection(
         include_regional_pack=True,
         proposed_assessments=(_proposed_assessments(state) if reviewer is Reviewer.ARBITER else ()),
         questions=_questions_for(state, reviewer),
+        looks=state.looks,
     )

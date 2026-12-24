@@ -24,6 +24,7 @@ from dendro_inspector.schemas.decisions import (
     FindingReference,
 )
 from dendro_inspector.schemas.evidence import KnowledgeCoverage
+from dendro_inspector.schemas.investigation import InvestigationRecord
 from dendro_inspector.schemas.routing import RoutingAssessment
 from dendro_inspector.schemas.taxon import Confidence, Resolution
 from dendro_inspector.schemas.vision import VisionShadowResult
@@ -35,8 +36,10 @@ GRAPH_VERSION = "1.0.0a1"
 #: inferring it from the package version. Traces written before this field existed carry no
 #: version and are version 1: they have no `review_rounds`, so an empty tuple there means
 #: "not recorded", never "no review ran". Version 5 adds `runtime_identity`. Version 6 adds
-#: `photo_coverage` to each evidence revision; without it photo coverage is unknown.
-TRACE_SCHEMA_VERSION = 6
+#: `photo_coverage` to each evidence revision; without it photo coverage is unknown. Version 7
+#: adds `investigations` and each evidence revision's `origin`; before it every revision is an
+#: extraction and no investigation existed.
+TRACE_SCHEMA_VERSION = 7
 LEGACY_TRACE_SCHEMA_VERSION = 1
 
 
@@ -578,6 +581,15 @@ class RunTrace(Contract):
             "One review plan per internal round, in order, when adaptive routing is on: the "
             "route, every rule evaluated, the reviewer models called and skipped, and the "
             "verdict code alone had composed. Empty when it is off."
+        ),
+    )
+    investigations: tuple[InvestigationRecord, ...] = Field(
+        default=(),
+        description=(
+            "One record per investigation round, in order: the open differential code "
+            "derived, the plan and the readings as the models returned them, the checks code "
+            "refused, what each look did to the evidence and why the investigation stopped. "
+            "Empty when it is off."
         ),
     )
     observation_uses: tuple[ObservationUseRecord, ...] = ()

@@ -407,6 +407,21 @@ def owed_combination(
     return min(started, key=lambda item: len(item.owed))
 
 
+def contradicted_by(card: TaxonCard, evidence: EvidencePacket, subject_id: str) -> tuple[str, ...]:
+    """:func:`self_contradiction_hits` for one subject, readings a look disputed included.
+
+    Asked of the trusted readings, and again with the disputed ones as they first stood. A
+    second look can take a reading's support away. It cannot clear a taxon the reading had
+    ruled out, or a hypothesis could get rid of the evidence against it by asking again.
+    """
+    positive = positive_observations_for(evidence, subject_id)
+    hits = self_contradiction_hits(card, positive)
+    held = evidence.objections_for(subject_id)
+    if held:
+        hits = tuple(dict.fromkeys((*hits, *self_contradiction_hits(card, (*positive, *held)))))
+    return hits
+
+
 def match_card(
     card: TaxonCard,
     evidence: EvidencePacket,
@@ -433,7 +448,10 @@ def match_card(
     contradiction_hits = _matches(
         applicable_rules(card.contradictions, observed_life_stages(contextual)), contextual
     )
-    by_id = {observation.observation_id: observation for observation in contextual}
+    by_id = {
+        observation.observation_id: observation
+        for observation in (*contextual, *evidence.objections_for(subject_id))
+    }
     disqualifying_hits = tuple(
         evidence_id
         for evidence_id in contradiction_hits
@@ -449,7 +467,7 @@ def match_card(
         disqualifying_hits=disqualifying_hits,
         missing_for_high_confidence=missing,
         full_strong_hits=_matches(card.strong_positive_features, decisive),
-        self_contradiction_hits=self_contradiction_hits(card, positive),
+        self_contradiction_hits=contradicted_by(card, evidence, subject_id),
     )
 
 

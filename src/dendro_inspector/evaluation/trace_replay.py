@@ -50,6 +50,12 @@ What a trace does not carry is reconstructed conservatively and reported by
   usage and repeat no repair attempt, so a run that a token limit stopped, or that a
   repair attempt took to its request limit, routes on in a replay, asks for a response it
   never recorded, and is reported unavailable.
+* An investigation (trace schema 7) replays from its recorded plans and readings in
+  ``recorded`` mode: code checks, merges and re-ranks them again, so a change to the
+  evidence ledger can be measured. A round whose response was unusable was not recorded and
+  makes the route unavailable. ``neutral`` mode starts from the evidence the investigation
+  left and answers for the investigator with "nothing to check". A run recorded without an
+  investigation cannot be replayed with one: nobody made the looks.
 * A reviewer whose model a review plan did not call (``model_called: false``) left no
   response. A replay that reaches it with evidence history reports the route as unavailable
   rather than scripting a pass. The other direction is allowed: a replay run with adaptive
@@ -102,6 +108,7 @@ from dendro_inspector.providers.fake import UnscriptedCallError
 from dendro_inspector.schemas.evidence import (
     AttachmentStatus,
     EvidencePacket,
+    Observation,
     PhotoStatus,
     SubjectKind,
     WoodSurface,
@@ -113,6 +120,7 @@ from dendro_inspector.schemas.input import (
     ImageRef,
     PartAttestation,
 )
+from dendro_inspector.schemas.investigation import InvestigationRecord
 
 #: Subject-id words that name a kind. Checked in order; the first hit wins.
 _KIND_WORDS: tuple[tuple[str, SubjectKind], ...] = (
@@ -150,6 +158,11 @@ _NEUTRAL_REVIEWS = {
     "reviewer:confusion_reviewer": {"reviewer": "confusion", "status": "pass", "findings": []},
     "reviewer:confidence_reviewer": {"reviewer": "confidence", "status": "pass", "findings": []},
     "arbiter:arbiter": {"reviewer": "arbiter", "status": "pass", "findings": []},
+}
+
+#: The investigator's "nothing to check". A neutral replay measures the evidence it is given.
+_NEUTRAL_INVESTIGATION: dict[str, dict[str, Any]] = {
+    "primary:investigator": {"hypotheses": [], "checks": []}
 }
 
 #: Which fake-provider key answers for each recorded reviewer.
@@ -384,11 +397,36 @@ def evidence_history_from_trace(trace: Mapping[str, Any]) -> tuple[EvidenceRevis
     return history
 
 
+def investigations_from_trace(trace: Mapping[str, Any]) -> tuple[InvestigationRecord, ...]:
+    """The investigation rounds a trace recorded. Empty before trace schema 7."""
+    return tuple(
+        InvestigationRecord.model_validate(row) for row in trace.get("investigations") or ()
+    )
+
+
+def objections_from_trace(trace: Mapping[str, Any]) -> tuple[Observation, ...]:
+    """Trusted readings an investigation lowered, as they stood before the look that did it."""
+    history = {row.revision: row.effective for row in evidence_history_from_trace(trace)}
+    first: dict[str, Observation] = {}
+    for record in investigations_from_trace(trace):
+        packet = history.get(record.evidence_revision or 0)
+        if not record.applied or packet is None:
+            continue
+        lowered = {entry.rechecked_id for entry in record.ledger if entry.still_objects}
+        for observation in packet.observations:
+            if observation.observation_id in lowered:
+                first.setdefault(observation.observation_id, observation)
+    return tuple(first.values())
+
+
 def packet_from_trace(trace: Mapping[str, Any]) -> EvidencePacket:
-    """The recorded evidence as a packet. Inferences only where the trace recorded them."""
+    """The recorded evidence as a packet. Inferences only where the trace recorded them.
+
+    Whoever admits candidates on it is held to the same objections the run was.
+    """
     history = evidence_history_from_trace(trace)
     if history:
-        return history[-1].effective
+        return history[-1].effective.with_objections(objections_from_trace(trace))
     return EvidencePacket.model_validate(_packet_payload(trace))
 
 
@@ -546,20 +584,27 @@ def _response_sequences(
         for key in (
             "primary:evidence_extractor",
             "primary:candidate_generator",
+            "primary:investigator",
+            "primary:evidence_probe",
             *_REVIEW_KEYS.values(),
         )
     }
-    for index, revision in enumerate(history):
-        if revision.retry_index != index:
-            raise ReplayUnavailableError("evidence_history: graph retry indices must start at zero")
-        if revision.raw is None:
-            raise ReplayUnavailableError(
-                f"raw_evidence: revision {revision.revision} was not recorded"
-            )
+    extractions = 0
+    for revision in history:
         metadata = {GRAPH_RETRY_INDEX: revision.retry_index}
-        sequences["primary:evidence_extractor"].append(
-            {"response": revision.raw.model_dump(mode="json"), "metadata": metadata}
-        )
+        if revision.origin == "extraction":
+            if revision.retry_index != extractions:
+                raise ReplayUnavailableError(
+                    "evidence_history: graph retry indices must start at zero"
+                )
+            if revision.raw is None:
+                raise ReplayUnavailableError(
+                    f"raw_evidence: revision {revision.revision} was not recorded"
+                )
+            extractions += 1
+            sequences["primary:evidence_extractor"].append(
+                {"response": revision.raw.model_dump(mode="json"), "metadata": metadata}
+            )
         if revision.candidate_proposal is not None:
             sequences["primary:candidate_generator"].append(
                 {
@@ -568,7 +613,18 @@ def _response_sequences(
                 }
             )
 
-    seen: set[tuple[int, str]] = set()
+    for record in investigations_from_trace(trace):
+        # The plan as returned, refused checks included: code refuses them again.
+        if record.plan is not None:
+            sequences["primary:investigator"].append(
+                {"response": record.plan.model_dump(mode="json")}
+            )
+        if record.report is not None:
+            sequences["primary:evidence_probe"].append(
+                {"response": record.report.model_dump(mode="json")}
+            )
+
+    seen: set[tuple[int, int, str]] = set()
     previous = 0
     for recorded in trace.get("review_rounds") or ():
         revision_id = recorded.get("evidence_revision")
@@ -582,10 +638,20 @@ def _response_sequences(
             raise ReplayUnavailableError(
                 f"candidate_proposal: revision {revision_id} was not recorded"
             )
+        # A retry that found nothing new is reviewed again on the same evidence revision, so
+        # a review belongs to its round. The arbiter runs once, after the last of them.
+        round_index = int(recorded.get("round") or 1)
+        retry_index = (
+            round_index - 1
+            if recorded.get("stage") == "internal" and trace.get("investigations")
+            else int(trace.get("retries") or 0)
+            if trace.get("investigations")
+            else revision.retry_index
+        )
         for reviewer in recorded.get("reviewers") or ():
             name = str(reviewer.get("reviewer"))
             key = _REVIEW_KEYS.get(name)
-            if key is None or (revision_id, key) in seen:
+            if key is None or (revision_id, retry_index, key) in seen:
                 raise ReplayUnavailableError("review_rounds: unknown or repeated reviewer")
             stage = "arbiter" if name == "arbiter" else "internal"
             if recorded.get("stage") != stage:
@@ -594,7 +660,7 @@ def _response_sequences(
                 raise ReplayUnavailableError(
                     f"review:{name}: revision {revision_id} has omitted findings"
                 )
-            seen.add((revision_id, key))
+            seen.add((revision_id, retry_index, key))
             if not _model_called(reviewer):
                 # Nothing was returned, so nothing is scripted: a replay that reaches this
                 # reviewer finds no response and reports that it cannot follow this route.
@@ -602,7 +668,7 @@ def _response_sequences(
             sequences[key].append(
                 {
                     "response": _review_response(reviewer),
-                    "metadata": {GRAPH_RETRY_INDEX: revision.retry_index},
+                    "metadata": {GRAPH_RETRY_INDEX: retry_index},
                 }
             )
     return sequences
@@ -662,6 +728,8 @@ def replay_gaps(trace: Mapping[str, Any], reviews: ReviewReplay = "neutral") -> 
     if reviews != "recorded":
         if len(history) > 1:
             gaps.append("evidence_history: neutral replay uses only the final extraction")
+        if objections_from_trace(trace):
+            gaps.append("objections: neutral replay forgets what a disputed reading had ruled out")
         return tuple(gaps)
     if legacy:
         gaps.append(f"review_rounds: {MISSING_FROM_LEGACY_TRACE}")
@@ -732,6 +800,7 @@ def fixture_from_trace(
             },
             "primary:evidence_extractor": packet,
             "primary:candidate_generator": {"sets": proposals_from_trace(trace)},
+            **_NEUTRAL_INVESTIGATION,
             **(reviews_from_trace(trace) if reviews == "recorded" else _NEUTRAL_REVIEWS),
         },
     }

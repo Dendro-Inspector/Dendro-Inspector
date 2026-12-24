@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from dendro_inspector.config import AdaptiveMode, GraphConfig
+from dendro_inspector.config import AdaptiveMode, GraphConfig, InvestigationMode
 from dendro_inspector.graph.definition import (
     ENTRY_NODE,
     EXECUTABLE_NODES,
@@ -28,6 +28,12 @@ from dendro_inspector.graph.state import (
 )
 from dendro_inspector.nodes import build_registry
 from dendro_inspector.schemas.input import CaseInput
+from dendro_inspector.schemas.investigation import (
+    EvidenceCheck,
+    InvestigationRecord,
+    ProbeReport,
+    StopReason,
+)
 from dendro_inspector.schemas.reviews import ReviewSynthesis
 from dendro_inspector.schemas.routing import PLANNED_REVIEWERS, ReviewRoute, RoutingAssessment
 
@@ -42,6 +48,9 @@ def _embedded_mermaid(path: Path) -> str:
     return text.split(opening, 1)[1].split("\n```", 1)[0].strip()
 
 
+_ANY_CHECK = EvidenceCheck(check_id="c", subject_id="s", image_id="p", feature="trunk.form")
+
+
 def _saturated_state() -> GraphState:
     """A state with every routing input populated, so no branch raises for lack of data."""
     return GraphState(
@@ -52,6 +61,7 @@ def _saturated_state() -> GraphState:
         routing_assessment=RoutingAssessment(
             route=ReviewRoute.FULL_REVIEW, reviewers=PLANNED_REVIEWERS
         ),
+        investigations=(InvestigationRecord(round_index=1, applied=True, accepted=(_ANY_CHECK,)),),
     )
 
 
@@ -82,6 +92,11 @@ def test_every_routing_target_is_a_declared_edge(source):
     declared = reachable_targets(source)
     state = _saturated_state()
     config = GraphConfig()
+
+    if source is NodeName.EVIDENCE_PROBE:
+        # The probe never leaves its round without a report; that is what ends the round.
+        (asked,) = state.investigations
+        state = state.evolve(investigations=(asked.model_copy(update={"report": ProbeReport()}),))
 
     observed: set[NodeName] = set()
     for escalation_required in (True, False):
@@ -151,15 +166,85 @@ def test_review_fanout_members_all_converge_on_the_synthesizer():
         assert reachable_targets(member) == {NodeName.REVIEW_SYNTHESIZER}
 
 
-def test_only_one_backward_edge_exists():
-    """Termination rests on this: the correction worker is the sole loop."""
+def test_the_backward_edges_are_the_two_loops_routing_bounds():
+    """Termination rests on this list; `graph/routing.py` argues each entry."""
     order = list(NodeName)
     backward = [
         (edge.source.value, edge.target.value)
         for edge in GRAPH_EDGES
         if order.index(edge.target) < order.index(edge.source)
     ]
-    assert backward == [("correction_worker", "evidence_extractor")]
+    assert backward == [
+        ("evidence_probe", "evidence_quality"),
+        ("correction_worker", "evidence_extractor"),
+        ("correction_worker", "investigator"),
+    ]
+
+
+@pytest.mark.parametrize("mode", list(InvestigationMode))
+@pytest.mark.parametrize("rounds", [1, 3])
+@pytest.mark.parametrize("budget", [0, 3])
+def test_the_longest_route_ends_within_the_step_limit(mode, rounds, budget):
+    """Walk the graph with models that always want more, and count.
+
+    Every state change here is the one its node makes on that wish: the investigator always
+    has a check, the probe always changes the evidence, the review always asks again.
+    """
+    config = GraphConfig(investigation=mode, investigation_rounds=rounds, retry_budget=budget)
+    state = _saturated_state().evolve(
+        synthesis=ReviewSynthesis(retry_required=True), investigations=()
+    )
+    enabled = mode is InvestigationMode.ENABLED
+    current, steps, looks = ENTRY_NODE, 0, 0
+    while current is not TERMINAL_NODE:
+        steps += 1
+        assert steps <= config.max_steps
+        if current is NodeName.INVESTIGATOR:
+            looks += 1
+            record = InvestigationRecord(round_index=looks, applied=enabled, accepted=(_ANY_CHECK,))
+            state = state.evolve(investigations=(*state.investigations, record))
+        elif current is NodeName.EVIDENCE_PROBE:
+            done = state.investigations[-1].model_copy(update={"report": ProbeReport()})
+            state = state.evolve(
+                investigations=(*state.investigations[:-1], done),
+                quality=None if enabled else state.quality,
+            )
+        elif current is NodeName.EVIDENCE_QUALITY:
+            state = state.evolve(quality=_saturated_state().quality)
+        elif current is NodeName.CORRECTION_WORKER:
+            state = state.evolve(retries=state.retries + 1)
+        following = next_step(current, state, config)
+        assert following in reachable_targets(current) | {TERMINAL_NODE}
+        current = following
+    assert state.retries == budget
+    assert (
+        looks
+        == {
+            InvestigationMode.OFF: 0,
+            InvestigationMode.SHADOW: 1,
+            InvestigationMode.ENABLED: rounds + budget,
+        }[mode]
+    )
+
+
+def test_an_investigation_reaches_only_declared_edges():
+    """Each outcome of a round, and where a correction goes when one is enabled."""
+    enabled = GraphConfig(investigation=InvestigationMode.ENABLED)
+    state = _saturated_state().evolve(investigations=())
+    assert next_step(NodeName.CANDIDATE_GENERATOR, state, enabled) is NodeName.INVESTIGATOR
+    assert next_step(NodeName.CORRECTION_WORKER, state, enabled) is NodeName.INVESTIGATOR
+    nothing = InvestigationRecord(
+        round_index=1, applied=True, stop_reason=StopReason.NO_CHECK_REQUESTED
+    )
+    stopped = state.evolve(investigations=(nothing,))
+    open_world = GraphConfig(investigation=InvestigationMode.ENABLED, open_world_discovery=True)
+    for source in (NodeName.INVESTIGATOR, NodeName.EVIDENCE_PROBE, NodeName.CANDIDATE_GENERATOR):
+        for config, target in (
+            (enabled, NodeName.ATTACHMENT_AUTHORITY_GATE),
+            (open_world, NodeName.FINAL_DECISION),
+        ):
+            assert next_step(source, stopped, config) is target
+            assert target in reachable_targets(source)
 
 
 class TestMermaidRendering:

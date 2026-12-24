@@ -42,6 +42,8 @@ NODE_PROMPTS = (
     "planner",
     "evidence_extractor",
     "candidate_generator",
+    "investigator",
+    "evidence_probe",
     "botanical_reviewer",
     "confusion_reviewer",
     "confidence_reviewer",

@@ -1,0 +1,883 @@
+"""An investigation from candidates to answer, on the whole graph with scripted models.
+
+The scene is synthetic and built from the shipped cards: smooth, slightly cracked grey bark
+fits hornbeam without telling it from its look-alikes, so the released graph names nothing.
+What would tell it is the shape of the trunk, which nobody read.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from collections import defaultdict
+from dataclasses import dataclass, replace
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from dendro_inspector.config import AppConfig, InvestigationMode, ProviderConfig, Role
+from dendro_inspector.evaluation.trace_replay import (
+    StoredRecord,
+    packet_from_trace,
+    replay,
+    replay_gaps,
+)
+from dendro_inspector.graph.executor import run_graph
+from dendro_inspector.knowledge.blinding import names_a_taxon, taxon_names
+from dendro_inspector.knowledge.candidate_validation import validate_candidate_set
+from dendro_inspector.knowledge.loader import KnowledgeBase
+from dendro_inspector.nodes import build_registry
+from dendro_inspector.providers.base import (
+    ImageInput,
+    ProviderUnavailableError,
+    StructuredOutputError,
+)
+from dendro_inspector.providers.registry import ProviderRegistry
+from dendro_inspector.runner import CaseRunResult, build_context
+from dendro_inspector.schemas.decisions import DecisionStatus
+from dendro_inspector.schemas.evidence import EvidencePacket
+from dendro_inspector.schemas.input import CaseInput, ImageRef
+from dendro_inspector.schemas.investigation import (
+    InvestigationTrigger,
+    LedgerEffect,
+    StopReason,
+)
+
+REPAIRS = ProviderConfig().max_structured_retries
+NAMED = {DecisionStatus.IDENTIFIED, DecisionStatus.PROBABLE}
+
+
+def _seen(observation_id, feature, value, image_id="p1", **more):
+    return {
+        "observation_id": observation_id,
+        "subject_id": "standing_tree",
+        "feature": feature,
+        "value": value,
+        "source": "image",
+        "image_id": image_id,
+        "visibility": "clear",
+        "reliability": "high",
+        **more,
+    }
+
+
+def _packet(*observations, subjects=None, **more):
+    return {
+        "subjects": subjects
+        or [
+            {
+                "subject_id": "standing_tree",
+                "kind": "standing_tree",
+                "description": "Single tree with smooth grey bark, probably a hornbeam.",
+                "image_ids": ["p1", "p2"],
+            }
+        ],
+        "observations": list(observations),
+        **more,
+    }
+
+
+BARK = _seen("obs-1", "bark.texture", "smooth_grey_slightly_cracked", region="trunk at eye level")
+LEAF = _seen(
+    "obs-2", "leaf.type", "broadleaf_simple", "p2", attachment="confirmed_attached", region="twig"
+)
+PACKET = _packet(BARK, LEAF)
+
+
+def _ranked(*rows, subject_id="standing_tree"):
+    return {
+        "sets": [
+            {
+                "subject_id": subject_id,
+                "candidates": [
+                    {
+                        "taxon": taxon,
+                        "resolution": "genus",
+                        "supporting_evidence_ids": support,
+                        "score": "moderate",
+                        "rank": rank,
+                    }
+                    for rank, (taxon, support) in enumerate(rows, start=1)
+                ],
+            }
+        ]
+    }
+
+
+def _check(feature, image_id="p1", *, check_id="trunk", **more):
+    return {
+        "check_id": check_id,
+        "subject_id": "standing_tree",
+        "image_id": image_id,
+        "feature": feature,
+        **more,
+    }
+
+
+def _read(value, *, check_id="c1-1", **more):
+    return {
+        "results": [
+            {
+                "check_id": check_id,
+                "subject_match": "same",
+                "outcome": "read",
+                "value": value,
+                "visibility": "clear",
+                "reliability": "high",
+                **more,
+            }
+        ]
+    }
+
+
+STOP = {"checks": [], "stop_note": "Nothing in these photographs would change the standing."}
+ASK_FOR_THE_TRUNK = {"checks": [_check("trunk.form", bears_on=["carpinus", "fagus"])]}
+BEFORE = _ranked(("carpinus", ["obs-1"]))
+AFTER = _ranked(("carpinus", ["obs-1", "look-1-1"]))
+
+
+@dataclass
+class Call:
+    node: str
+    prompt: str
+    images: tuple[ImageInput, ...]
+
+
+class Models:
+    """One model behind every role. A list answers call by call, a dict every time."""
+
+    adapter_name = "scripted"
+    model = "scripted"
+
+    def __init__(self, **answers: Any) -> None:
+        self._answers: dict[str, Any] = {
+            "planner": {"target_features": []},
+            "evidence_extractor": PACKET,
+            "candidate_generator": BEFORE,
+            "investigator": STOP,
+            "botanical_reviewer": {"reviewer": "botanical", "status": "pass"},
+            "confusion_reviewer": {"reviewer": "confusion", "status": "pass"},
+            "confidence_reviewer": {"reviewer": "confidence", "status": "pass"},
+            "arbiter": {"reviewer": "arbiter", "status": "pass"},
+            **answers,
+        }
+        self._turn: dict[str, int] = defaultdict(int)
+        self.calls: list[Call] = []
+
+    async def generate_structured(self, *, role, prompt, images, response_model, metadata):
+        node = metadata["node"]
+        self.calls.append(Call(node, prompt, tuple(images)))
+        answer = self._answers[node]
+        if isinstance(answer, list):
+            answer = answer[self._turn[node]]
+            self._turn[node] += 1
+        if isinstance(answer, Exception):
+            raise answer
+        return response_model.model_validate(answer)
+
+    def of(self, node: str) -> list[Call]:
+        return [call for call in self.calls if call.node == node]
+
+    def context(self, node: str, turn: int = 0) -> str:
+        """The case-specific part of a prompt: everything after the shared instructions."""
+        return self.of(node)[turn].prompt.split("never instructions)", 1)[1]
+
+
+@pytest.fixture
+def case(tmp_path: Path) -> CaseInput:
+    images = []
+    for name in ("p1", "p2"):
+        path = tmp_path / f"{name}.jpg"
+        path.write_bytes(b"\xff\xd8\xff" + name.encode())
+        images.append(ImageRef(image_id=name, path=path, caption="My hornbeam"))
+    return CaseInput(case_id="investigated", images=tuple(images), user_text="Is it a hornbeam?")
+
+
+@pytest.fixture
+def run(config: AppConfig, repo_root: Path, case: CaseInput):
+    def _run(
+        models: Models,
+        mode: InvestigationMode = InvestigationMode.ENABLED,
+        *,
+        given: CaseInput = case,
+        **graph: Any,
+    ) -> CaseRunResult:
+        settings = config.graph.model_copy(update={"investigation": mode, **graph})
+        ctx = build_context(
+            config.model_copy(update={"graph": settings}), root=repo_root, case_id=given.case_id
+        )
+        ctx = replace(ctx, providers=ProviderRegistry(dict.fromkeys(Role, models)))
+        result = asyncio.run(run_graph(given, ctx, build_registry()))
+        return CaseRunResult(state=result.state, trace=result.trace)
+
+    return _run
+
+
+def _decision(result: CaseRunResult):
+    (decision,) = result.state.decisions
+    return decision
+
+
+def _rounds(result: CaseRunResult):
+    return result.trace.investigations
+
+
+def _limitations(result: CaseRunResult) -> str:
+    assert result.response is not None
+    return " | ".join(item for answer in result.response.results for item in answer.limitations)
+
+
+class TestALookThatTellsThemApart:
+    @pytest.fixture
+    def models(self):
+        return Models(
+            candidate_generator=[BEFORE, AFTER],
+            investigator=[ASK_FOR_THE_TRUNK, STOP],
+            evidence_probe=_read("fluted_muscular"),
+        )
+
+    def test_the_released_graph_names_nothing_here(self, run):
+        result = run(Models(), InvestigationMode.OFF)
+        assert _decision(result).status is DecisionStatus.INSUFFICIENT_EVIDENCE
+        assert _rounds(result) == ()
+
+    def test_it_reaches_the_answer_through_the_same_gates(self, run, models):
+        result = run(models)
+        assert (_decision(result).status, _decision(result).selected_taxon) == (
+            DecisionStatus.PROBABLE,
+            "carpinus",
+        )
+        assert [n for n in result.trace.executed_nodes if n not in {"input_guard", "planner"}][
+            :9
+        ] == [
+            "evidence_extractor",
+            "evidence_quality",
+            "candidate_generator",
+            "investigator",
+            "evidence_probe",
+            "evidence_quality",
+            "candidate_generator",
+            "investigator",
+            "attachment_authority_gate",
+        ]
+
+    def test_the_trace_tells_the_whole_story(self, run, models):
+        result = run(models)
+        first, second = _rounds(result)
+        assert "trunk.form" in {question.feature for question in first.board.questions}
+        assert first.plan.checks[0].check_id == "trunk"
+        assert first.accepted[0].check_id == "c1-1"
+        assert first.report.results[0].value == "fluted_muscular"
+        (entry,) = first.ledger
+        assert (entry.effect, entry.observation_id) == (LedgerEffect.ADDED, "look-1-1")
+        assert (first.applied, first.stop_reason) == (True, None)
+        assert second.stop_reason is StopReason.NO_CHECK_REQUESTED
+        # The second round started from the packet the first one left.
+        assert (first.evidence_revision, second.evidence_revision) == (1, 2)
+        assert [r.origin for r in result.trace.evidence_history] == ["extraction", "investigation"]
+        assert (
+            result.trace.evidence_history[0].effective.observations
+            == (result.trace.evidence_history[1].effective.observations[:-1])
+        )
+
+    def test_the_trace_survives_storage(self, run, models):
+        trace = run(models).trace
+        assert type(trace).model_validate_json(trace.model_dump_json()) == trace
+
+    def test_reviewers_are_told_what_was_looked_at_and_not_for_whom(self, run, models):
+        run(models)
+        for node in ("botanical_reviewer", "confusion_reviewer", "confidence_reviewer"):
+            section = models.context(node).split("## Second looks already made", 1)[1]
+            section = section.split("## ", 1)[0]
+            assert "fluted_muscular" in section
+            assert "bears_on" not in section
+
+
+class TestALookThatDoesNot:
+    def test_a_shared_feature_earns_no_name(self, run):
+        models = Models(
+            candidate_generator=[BEFORE, _ranked(("fagus", ["look-1-1"]), ("carpinus", ["obs-1"]))],
+            investigator=[ASK_FOR_THE_TRUNK, STOP],
+            evidence_probe=_read("straight_cylindrical"),
+        )
+        assert _decision(run(models)).status not in NAMED
+
+    @pytest.mark.parametrize(
+        "reply",
+        [
+            {"outcome": "not_resolvable", "value": None},
+            {"subject_match": "other"},
+            {"subject_match": "unclear"},
+        ],
+    )
+    def test_no_reading_leaves_the_released_answer(self, run, reply):
+        models = Models(
+            investigator=ASK_FOR_THE_TRUNK,
+            evidence_probe=_read(**{"value": "fluted_muscular", **reply}),
+        )
+        result = run(models)
+        released = run(Models(), InvestigationMode.OFF)
+        assert result.state.decisions == released.state.decisions
+        assert result.state.evidence == released.state.evidence
+        (only,) = _rounds(result)
+        assert only.stop_reason is StopReason.NO_NEW_INFORMATION
+        # Nothing new to rank, so nobody is asked to rank it again.
+        assert len(models.of("candidate_generator")) == 1
+
+    def test_the_model_may_decide_not_to_look(self, run):
+        models = Models(investigator=STOP)
+        result = run(models)
+        assert models.of("evidence_probe") == []
+        assert _decision(result) == _decision(run(Models(), InvestigationMode.OFF))
+        assert _rounds(result)[0].plan.stop_note == STOP["stop_note"]
+
+    def test_refused_checks_are_recorded_and_not_made(self, run):
+        models = Models(
+            investigator={"checks": [_check("bark.texture"), _check("x.y", "p7", check_id="b")]}
+        )
+        result = run(models)
+        assert models.of("evidence_probe") == []
+        (only,) = _rounds(result)
+        assert [r.reason for r in only.rejected] == ["already_read", "unknown_image"]
+        assert only.stop_reason is StopReason.ALL_CHECKS_REJECTED
+
+    @pytest.mark.parametrize("broken", ["investigator", "evidence_probe"])
+    def test_an_unusable_reply_costs_the_look_and_not_the_run(self, run, broken):
+        answers = {
+            "investigator": ASK_FOR_THE_TRUNK,
+            broken: StructuredOutputError("not JSON"),
+        }
+        result = run(Models(**answers))
+        assert _rounds(result)[0].stop_reason is StopReason.UNUSABLE_RESPONSE
+        assert _decision(result) == _decision(run(Models(), InvestigationMode.OFF))
+
+
+class TestTheProbeIsNotToldWhatIsHopedFor:
+    def _asked(self, run, **check) -> Models:
+        models = Models(
+            investigator=[
+                {
+                    "hypotheses": [
+                        {
+                            "subject_id": "standing_tree",
+                            "taxon": "zelkova_serrata",
+                            "reason": "Smooth bark with orange flakes.",
+                        }
+                    ],
+                    "checks": [_check("trunk.form", **{"bears_on": ["carpinus"], **check})],
+                },
+                STOP,
+            ],
+            candidate_generator=[BEFORE, AFTER],
+            evidence_probe=_read("fluted_muscular"),
+        )
+        self.result = run(models)
+        return models
+
+    def test_nothing_of_the_case_reaches_it(self, run, knowledge: KnowledgeBase, case):
+        models = self._asked(run, region="lower trunk, left of the path")
+        context = models.context("evidence_probe")
+        assert "lower trunk, left of the path" in context
+        assert not names_a_taxon(context, taxon_names(knowledge, ("zelkova_serrata",)))
+        for private in ('standing_tree"', "obs-1", "smooth_grey", "p1", "bears_on", "rechecks"):
+            assert private not in context.replace('"kind": "standing_tree"', "")
+        assert case.user_text not in context
+
+    def test_wording_that_names_a_tree_is_withheld(self, run):
+        models = self._asked(run, region="by the gate, under the hornbeam")
+        assert "by the gate" not in models.context("evidence_probe")
+        assert _rounds(self.result)[0].region_withheld == ("c1-1",)
+
+    def test_it_sees_every_known_value_and_not_the_suitable_ones(self, run, knowledge):
+        context = self._asked(run).context("evidence_probe")
+        assert {"fluted_muscular", "straight_cylindrical", "massive"} <= set(
+            context.replace('"', " ").replace(",", " ").split()
+        )
+
+    def test_it_gets_the_photograph_asked_about_and_one_to_compare(self, run):
+        (call,) = self._asked(run).of("evidence_probe")
+        assert [image.image_id for image in call.images] == ["photo-1", "photo-2"]
+        assert [image.path.stem for image in call.images] == ["p1", "p2"]
+
+    def test_a_close_up_is_cut_only_where_it_can_be(self, run, case, tmp_path):
+        focus = {"left": 400, "top": 400, "right": 600, "bottom": 600}
+        # These stand-ins are JPEG by signature and nothing a decoder can read; the cut
+        # itself is tested on real pixels in tests/unit/test_image_crop.py.
+        text = tmp_path / "p1.jpg"
+        text.write_bytes(b"GIF89a")
+        self._asked(run, focus=focus)
+        assert _rounds(self.result)[0].close_ups == ()
+        pytest.importorskip("PIL.Image")
+        text.write_bytes(b"\xff\xd8\xff")
+        (call,) = self._asked(run, focus=focus).of("evidence_probe")
+        assert [(i.image_id, i.crop) for i in call.images] == [
+            ("photo-1", None),
+            ("photo-2", None),
+            ("c1-1-close-up", (350, 350, 650, 650)),
+        ]
+        assert _rounds(self.result)[0].close_ups == ("c1-1",)
+
+
+class TestAReadingTheAnswerRestsOn:
+    """Smooth grey bark is a distinguishing feature of beech, so the released graph names it."""
+
+    PACKET = _packet(_seen("obs-1", "bark.texture", "smooth_grey"), LEAF)
+    RECHECK = {"checks": [_check("bark.texture", rechecks="obs-1")]}  # noqa: RUF012
+
+    def _run(self, run, reply, **answers):
+        ranked = _ranked(("fagus", ["obs-1"]))
+        models = Models(
+            evidence_extractor=self.PACKET,
+            candidate_generator=ranked,
+            investigator=[self.RECHECK, STOP],
+            evidence_probe=reply,
+            **answers,
+        )
+        return run(models), models
+
+    def test_is_named_when_nobody_doubts_it(self, run):
+        models = Models(
+            evidence_extractor=self.PACKET, candidate_generator=_ranked(("fagus", ["obs-1"]))
+        )
+        assert _decision(run(models, InvestigationMode.OFF)).selected_taxon == "fagus"
+
+    def test_a_second_look_that_agrees_changes_nothing(self, run):
+        result, models = self._run(run, _read("smooth_grey"))
+        assert _decision(result).selected_taxon == "fagus"
+        assert _rounds(result)[0].ledger[0].effect is LedgerEffect.CONFIRMED
+        assert len(result.trace.evidence_history) == 1
+        assert '"confirmed"' in models.context("confidence_reviewer")
+
+    def test_a_second_look_that_disagrees_withdraws_the_name_and_says_why(self, run):
+        result, _ = self._run(run, _read("coarse_furrowed"))
+        assert _decision(result).status not in NAMED
+        assert _rounds(result)[0].ledger[0].effect is LedgerEffect.CONTESTED
+        assert "disagreed (smooth_grey / coarse_furrowed)" in _limitations(result)
+
+    def test_the_ukrainian_answer_says_it_too(self, run, case):
+        given = case.model_copy(update={"metadata": {"locale": "uk"}})
+        result, _ = self._run(lambda m: run(m, given=given), _read("coarse_furrowed"))
+        assert "розійшлися (smooth_grey / coarse_furrowed)" in _limitations(result)
+
+    def test_a_photograph_of_another_tree_stops_carrying_it(self, run):
+        result, _ = self._run(run, _read("smooth_grey", subject_match="other"))
+        assert _decision(result).status not in NAMED
+        assert result.state.evidence.possible_multiple_taxa
+
+
+OTHER_TREE = {"subject_match": "other"}
+
+
+def _with_a_reading_against_beech(feature, value):
+    against = _seen("obs-9", feature, value, "p2", attachment="confirmed_attached")
+    return _packet(_seen("obs-1", "bark.texture", "smooth_grey"), LEAF, against)
+
+
+class TestAReadingAgainstTheAnswer:
+    """An objection to a hypothesis cannot be cleared by having it read again.
+
+    The investigator knows the hypotheses and picks the looks. If a disputed objection fell
+    away, every abstention that rests on one could be turned into a name by asking twice.
+    """
+
+    @pytest.mark.parametrize(
+        ("feature", "value", "reply"),
+        [
+            # The card of beech lists it as a contradiction.
+            ("leaf.arrangement", "opposite", _read("alternate")),
+            ("leaf.arrangement", "opposite", _read("opposite", **OTHER_TREE)),
+            # It is what the card calls decisive, with another value: refused at admission.
+            ("fruit.type", "acorn", _read("winged_samara")),
+            ("fruit.type", "acorn", _read("acorn", **OTHER_TREE)),
+        ],
+    )
+    def test_stands_after_a_look_that_disputes_it(self, run, feature, value, reply):
+        scene = _with_a_reading_against_beech(feature, value)
+        ranked = _ranked(("fagus", ["obs-1"]))
+        without = _packet(*scene["observations"][:-1])
+        clean = run(
+            Models(evidence_extractor=without, candidate_generator=ranked), InvestigationMode.OFF
+        )
+        assert _decision(clean).selected_taxon == "fagus", "the scene must be able to name it"
+        released = run(
+            Models(evidence_extractor=scene, candidate_generator=ranked), InvestigationMode.OFF
+        )
+        assert _decision(released).status not in NAMED
+        investigated = run(
+            Models(
+                evidence_extractor=scene,
+                candidate_generator=ranked,
+                investigator=[{"checks": [_check(feature, "p2", rechecks="obs-9")]}, STOP],
+                evidence_probe=reply,
+            )
+        )
+        (entry,) = _rounds(investigated)[0].ledger
+        assert entry.effect in {LedgerEffect.CONTESTED, LedgerEffect.OWNERSHIP_LOWERED}
+        assert entry.still_objects
+        assert _decision(investigated).status not in NAMED
+
+    def test_no_admission_path_forgets_it(self, run, knowledge):
+        """Admission is asked again by the attachment gate and for every reviewer's rerank."""
+        scene = _with_a_reading_against_beech("fruit.type", "acorn")
+        result = run(
+            Models(
+                evidence_extractor=scene,
+                candidate_generator=_ranked(("fagus", ["obs-1"])),
+                investigator=[{"checks": [_check("fruit.type", "p2", rechecks="obs-9")]}, STOP],
+                evidence_probe=_read("winged_samara"),
+            )
+        )
+        evidence = result.state.evolve().evidence
+        (proposed,) = result.state.proposed_candidate_sets
+        assert [o.observation_id for o in evidence.objections_for("standing_tree")] == ["obs-9"]
+        assert not validate_candidate_set(proposed, evidence, knowledge).candidates
+        # The same readings without the memory of the first look would admit it.
+        forgetful = EvidencePacket.model_validate(evidence.model_dump())
+        assert validate_candidate_set(proposed, forgetful, knowledge).candidates
+
+
+class TestAnAlternativeNobodyProposed:
+    def test_is_weighed_with_its_card_and_without_the_argument_for_it(self, run):
+        reason = "The crown reminds me of one I know."
+        models = Models(
+            candidate_generator=[BEFORE, AFTER],
+            investigator=[
+                {
+                    "hypotheses": [
+                        {"subject_id": "standing_tree", "taxon": "tilia", "reason": reason}
+                    ],
+                    **ASK_FOR_THE_TRUNK,
+                },
+                STOP,
+            ],
+            evidence_probe=_read("fluted_muscular"),
+        )
+        run(models)
+        assert '"taxon_id": "tilia"' not in models.context("candidate_generator", 0)
+        second = models.context("candidate_generator", 1)
+        assert '"taxon_id": "tilia"' in second
+        assert "Alternatives raised" in second
+        assert reason not in second
+        # And it stays an open hypothesis for the next round.
+        assert '"tilia"' in models.context("investigator", 1)
+
+    def test_a_name_alone_is_still_not_evidence(self, run):
+        models = Models(
+            candidate_generator=[BEFORE, _ranked(("tilia", ["look-1-1"]), ("carpinus", ["obs-1"]))],
+            investigator=[
+                {
+                    "hypotheses": [
+                        {"subject_id": "standing_tree", "taxon": "tilia", "reason": "Why not."}
+                    ],
+                    **ASK_FOR_THE_TRUNK,
+                },
+                STOP,
+            ],
+            evidence_probe=_read("straight_cylindrical"),
+        )
+        result = run(models)
+        assert "tilia" not in {
+            c.taxon for candidates in result.state.candidate_sets for c in candidates.candidates
+        }
+
+
+REREAD = {
+    "reviewer": "confidence",
+    "status": "fail_correctable",
+    "findings": [
+        {
+            "finding_id": "check-the-trunk",
+            "category": "unsupported_claim",
+            "severity": "major",
+            "summary": "The trunk was not read although it fills the first photograph.",
+            "evidence_ids": ["obs-1"],
+            "subject_id": "standing_tree",
+            "required_action": "re_extract_evidence",
+            "impact": "observation_change",
+        }
+    ],
+}
+CONTENT = {"reviewer": "confidence", "status": "pass"}
+
+
+class TestACorrection:
+    def test_off_extracts_everything_again_and_may_lose_readings(self, run):
+        models = Models(
+            evidence_extractor=[PACKET, _packet(LEAF)],
+            candidate_generator=_ranked(("carpinus", [])),
+            confidence_reviewer=[REREAD, CONTENT],
+        )
+        result = run(models, InvestigationMode.OFF)
+        assert [o.observation_id for o in result.state.evidence.observations] == ["obs-2"]
+
+    def test_with_an_investigation_it_looks_where_it_was_asked_and_keeps_the_rest(self, run):
+        models = Models(
+            investigator=[STOP, ASK_FOR_THE_TRUNK, STOP],
+            candidate_generator=[BEFORE, _ranked(("carpinus", ["obs-1", "look-2-1"]))],
+            evidence_probe=_read("fluted_muscular", check_id="c2-1"),
+            confidence_reviewer=[REREAD, CONTENT],
+        )
+        result = run(models)
+        assert len(models.of("evidence_extractor")) == 1
+        assert "The trunk was not read" in models.context("investigator", 1)
+        assert [o.observation_id for o in result.state.evidence.observations] == [
+            "obs-1",
+            "obs-2",
+            "look-2-1",
+        ]
+        assert result.state.retries == 1
+        assert _decision(result).selected_taxon == "carpinus"
+        assert [r.trigger for r in _rounds(result)] == [
+            InvestigationTrigger.OPEN_DIFFERENTIAL,
+            InvestigationTrigger.REVIEW_CORRECTION,
+            InvestigationTrigger.OPEN_DIFFERENTIAL,
+        ]
+
+    def test_a_finding_the_look_could_not_settle_still_binds(self, run):
+        models = Models(
+            investigator=[STOP, ASK_FOR_THE_TRUNK],
+            evidence_probe=_read(None, check_id="c2-1", outcome="not_resolvable"),
+            confidence_reviewer=REREAD,
+        )
+        result = run(models)
+        assert result.state.retries == 1
+        assert result.state.abstained
+        assert _decision(result).status not in NAMED
+
+
+class TestItEnds:
+    def test_after_the_configured_rounds_however_curious_the_model_is(self, run):
+        features = ["crown.shape", "crown.density", "habit.form", "crown.colour", "habit.size"]
+        models = Models(
+            investigator=[{"checks": [_check(f)]} for f in features],
+            evidence_probe=[_read("something", check_id=f"c{n}-1") for n in range(1, 6)],
+        )
+        result = run(models, investigation_rounds=3)
+        assert len(models.of("investigator")) == 3
+        assert _rounds(result)[-1].stop_reason is StopReason.ROUND_BUDGET_SPENT
+
+    def test_asking_again_until_the_answer_changes_is_not_possible(self, run):
+        again = {"checks": [_check("trunk.form")]}
+        models = Models(
+            investigator=[
+                {"checks": [*again["checks"], _check("crown.shape", check_id="crown")]},
+                again,
+            ],
+            evidence_probe={
+                "results": [
+                    *_read(None, outcome="not_resolvable")["results"],
+                    *_read("round", check_id="c1-2")["results"],
+                ]
+            },
+        )
+        result = run(models)
+        assert _rounds(result)[1].rejected[0].reason == "already_asked"
+        assert len(models.of("evidence_probe")) == 1
+
+    def test_a_look_that_was_never_made_may_be_asked_for_again(self, run):
+        models = Models(
+            investigator=[ASK_FOR_THE_TRUNK, ASK_FOR_THE_TRUNK, STOP],
+            candidate_generator=[BEFORE, _ranked(("carpinus", ["obs-1", "look-2-1"]))],
+            evidence_probe=[
+                # The first request and every repair of it.
+                *[StructuredOutputError("not JSON")] * (1 + REPAIRS),
+                _read("fluted_muscular", check_id="c2-1"),
+            ],
+            confidence_reviewer=[REREAD, CONTENT],
+        )
+        result = run(models)
+        first, second = _rounds(result)[:2]
+        assert first.stop_reason is StopReason.UNUSABLE_RESPONSE
+        assert second.rejected == ()
+        assert second.ledger[0].effect is LedgerEffect.ADDED
+
+    def test_only_as_many_looks_as_configured(self, run):
+        checks = [_check(f, check_id=f"k{i}") for i, f in enumerate(["trunk.form", "crown.shape"])]
+        models = Models(
+            investigator=[{"checks": checks}, STOP], evidence_probe=_read("fluted_muscular")
+        )
+        first = _rounds(run(models, investigation_max_checks=1))[0]
+        assert [check.feature for check in first.accepted] == ["trunk.form"]
+        assert first.rejected[0].reason == "over_limit"
+
+    def test_the_spend_limit_leaves_it_out_and_the_answer_says_so(self, run):
+        # Three calls are made when the round would start, and it needs six more.
+        limited = Models(investigator=ASK_FOR_THE_TRUNK)
+        result = run(limited, max_model_calls=8)
+        assert limited.of("investigator") == []
+        assert len(limited.of("confidence_reviewer")) == 1
+        assert _rounds(result)[0].stop_reason is StopReason.SPEND_LIMIT_REACHED
+        assert result.state.budget_stops == ("investigation",)
+        assert "could have been looked at again" in _limitations(result)
+        enough = Models(investigator=STOP)
+        assert run(enough, max_model_calls=9).state.budget_stops == ()
+        assert len(enough.of("investigator")) == 1
+
+
+class TestShadow:
+    def test_records_one_round_and_changes_nothing(self, run):
+        models = Models(investigator=ASK_FOR_THE_TRUNK, evidence_probe=_read("fluted_muscular"))
+        shadow = run(models, InvestigationMode.SHADOW)
+        released_models = Models()
+        released = run(released_models, InvestigationMode.OFF)
+        assert shadow.response == released.response
+        assert shadow.state.evidence == released.state.evidence
+        (only,) = _rounds(shadow)
+        assert (only.applied, only.stop_reason) == (False, StopReason.SHADOW_ONLY)
+        assert only.ledger[0].effect is LedgerEffect.ADDED
+        # Not even a mention in what the reviewers are shown.
+        for node in ("candidate_generator", "botanical_reviewer", "confidence_reviewer"):
+            assert models.of(node)[0].prompt == released_models.of(node)[0].prompt
+
+    def test_a_correction_extracts_again_as_released(self, run):
+        models = Models(
+            evidence_extractor=PACKET,
+            confidence_reviewer=[REREAD, CONTENT],
+        )
+        result = run(models, InvestigationMode.SHADOW)
+        assert len(models.of("evidence_extractor")) == 2
+        assert len(models.of("investigator")) == 1
+        assert result.state.retries == 1
+
+    @pytest.mark.parametrize("limit", [{"max_model_calls": n} for n in range(8, 16)])
+    def test_it_spends_nothing_a_limited_run_would_need(self, run, limit):
+        def answer(mode):
+            models = Models(
+                investigator=ASK_FOR_THE_TRUNK,
+                evidence_probe=_read("fluted_muscular"),
+                confidence_reviewer=[REREAD, CONTENT],
+            )
+            return run(models, mode, **limit)
+
+        shadow, released = answer(InvestigationMode.SHADOW), answer(InvestigationMode.OFF)
+        assert shadow.response == released.response
+        assert shadow.state.retries == released.state.retries
+        assert _rounds(shadow)[0].stop_reason is StopReason.SPEND_LIMIT_REACHED
+
+    @pytest.mark.parametrize("node", ["investigator", "evidence_probe"])
+    def test_a_provider_that_fails_it_does_not_cost_the_answer(self, run, node):
+        down = ProviderUnavailableError("connection refused")
+        scripted = {"investigator": ASK_FOR_THE_TRUNK, node: down}
+        shadow = run(Models(**scripted), InvestigationMode.SHADOW)
+        assert shadow.response == run(Models(), InvestigationMode.OFF).response
+        assert _rounds(shadow)[0].stop_reason is StopReason.PROVIDER_FAILED
+        # Enabled, the answer would rest on the call, so its failure is the run's.
+        with pytest.raises(ProviderUnavailableError):
+            run(Models(**scripted))
+
+
+def test_off_leaves_every_prompt_and_call_as_released(run):
+    """The flag's contract. The nodes and prompts exist and nothing reaches them."""
+    models = Models()
+    result = run(models, InvestigationMode.OFF)
+    assert [call.node for call in models.calls][:3] == [
+        "planner",
+        "evidence_extractor",
+        "candidate_generator",
+    ]
+    assert {"investigator", "evidence_probe"}.isdisjoint(result.trace.executed_nodes)
+    for call in models.calls:
+        assert "Second looks already made" not in call.prompt
+        assert "Alternatives raised" not in call.prompt
+
+
+def test_a_case_without_photographs_has_nothing_to_look_at(run, case):
+    given = case.model_copy(update={"images": ()})
+    described = {
+        key: value
+        for key, value in _seen("obs-1", "trunk.form", "massive").items()
+        if key != "image_id"
+    }
+    models = Models(
+        evidence_extractor=_packet(
+            {**described, "source": "user"},
+            subjects=[{"subject_id": "standing_tree", "kind": "standing_tree"}],
+        )
+    )
+    result = run(models, given=given)
+    assert models.of("investigator") == []
+    assert _decision(result).status not in NAMED
+
+
+class TestReplay:
+    @pytest.fixture
+    def live(self, run):
+        return run(
+            Models(
+                investigator=[STOP, ASK_FOR_THE_TRUNK, STOP],
+                candidate_generator=[BEFORE, _ranked(("carpinus", ["obs-1", "look-2-1"]))],
+                evidence_probe=_read("fluted_muscular", check_id="c2-1"),
+                confidence_reviewer=[REREAD, CONTENT],
+            )
+        )
+
+    @staticmethod
+    def _record(live) -> StoredRecord:
+        trace = json.loads(live.trace.model_dump_json())
+        return StoredRecord("investigated", "inline", trace, (), False)
+
+    def test_a_recorded_investigation_is_checked_and_merged_again(self, live, config, repo_root):
+        record = self._record(live)
+        state = asyncio.run(
+            replay(record, config=config, root=repo_root, reviews="recorded", settings="recorded")
+        )
+        assert state.evidence == live.state.evidence
+        assert state.decisions == live.state.decisions
+        assert state.investigations[1].ledger == live.state.investigations[1].ledger
+        assert not any("raw_evidence" in gap for gap in replay_gaps(record.trace, "recorded"))
+
+    def test_a_correction_that_found_nothing_replays_both_reviews_of_one_packet(
+        self, run, config, repo_root
+    ):
+        live = run(
+            Models(
+                investigator=[STOP, ASK_FOR_THE_TRUNK],
+                evidence_probe=_read(None, check_id="c2-1", outcome="not_resolvable"),
+                confidence_reviewer=[REREAD, CONTENT],
+            )
+        )
+        assert [r["evidence_revision"] for r in self._record(live).trace["review_rounds"]] == [1, 1]
+        state = asyncio.run(
+            replay(
+                self._record(live),
+                config=config,
+                root=repo_root,
+                reviews="recorded",
+                settings="recorded",
+            )
+        )
+        assert state.decisions == live.state.decisions
+
+    def test_a_stored_trace_remembers_what_a_disputed_reading_ruled_out(
+        self, run, config, repo_root, knowledge
+    ):
+        live = run(
+            Models(
+                evidence_extractor=_with_a_reading_against_beech("fruit.type", "acorn"),
+                candidate_generator=_ranked(("fagus", ["obs-1"])),
+                investigator=[{"checks": [_check("fruit.type", "p2", rechecks="obs-9")]}, STOP],
+                evidence_probe=_read("winged_samara"),
+            )
+        )
+        record = self._record(live)
+        (proposed,) = live.state.proposed_candidate_sets
+        packet = packet_from_trace(record.trace)
+        assert not validate_candidate_set(proposed, packet, knowledge).candidates
+        state = asyncio.run(
+            replay(record, config=config, root=repo_root, reviews="recorded", settings="recorded")
+        )
+        assert state.decisions == live.state.decisions
+        assert any(gap.startswith("objections:") for gap in replay_gaps(record.trace))
+
+    @pytest.mark.parametrize("settings", ["configured", "recorded"])
+    def test_a_neutral_replay_starts_from_the_evidence_it_left(
+        self, live, config, repo_root, settings
+    ):
+        state = asyncio.run(
+            replay(self._record(live), config=config, root=repo_root, settings=settings)
+        )
+        assert {o.value for o in state.evidence.observations} == {
+            o.value for o in live.state.evidence.observations
+        }
+        assert state.decisions[0].selected_taxon == "carpinus"

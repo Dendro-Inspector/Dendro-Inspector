@@ -149,6 +149,17 @@ class AdaptiveMode(StrEnum):
     case, and so can change the answer."""
 
 
+class InvestigationMode(StrEnum):
+    """Whether hypotheses may send the graph back to the photographs with a question."""
+
+    OFF = "off"
+    """Photographs are read once, before any hypothesis exists."""
+    SHADOW = "shadow"
+    """One round is run and recorded. The evidence and the answer do not change."""
+    ENABLED = "enabled"
+    """What the looks found is merged into the evidence, and the candidates re-ranked."""
+
+
 class TargetSelection(StrEnum):
     """What may designate the subject a request is about, among several in the frame."""
 
@@ -179,9 +190,9 @@ class GraphConfig(Contract):
         ge=1,
         description=(
             "Model requests one inspection may make, repair attempts included, or None for "
-            "no limit. A correction retry and the arbiter start only while they fit; the "
-            "first pass always runs. Reaching the limit never fails the run: it answers "
-            "from what it has and records which stage was not run."
+            "no limit. An investigation round, a correction retry and the arbiter start only "
+            "while they fit; the first pass always runs. Reaching the limit never fails the "
+            "run: it answers from what it has and records which stage was not run."
         ),
     )
     max_tokens: int | None = Field(
@@ -222,6 +233,29 @@ class GraphConfig(Contract):
             "uncontested genus at high confidence. Off, such a case still gets the "
             "confidence reviewer. Eligibility is recorded in the trace either way."
         ),
+    )
+    investigation: InvestigationMode = Field(
+        default=InvestigationMode.OFF,
+        description=(
+            "Experimental. After candidates exist, a model that sees the open differential "
+            "chooses what to look at again, and a second call that is not told the "
+            "hypotheses reads it. `shadow` records one round and changes nothing; `enabled` "
+            "merges the readings and re-ranks, and a correction retry then looks again "
+            "instead of extracting everything anew. What an answer needs before it may name "
+            "a taxon is the same in all three. Unmeasured: enable only for an evaluation."
+        ),
+    )
+    investigation_rounds: int = Field(
+        default=2,
+        ge=1,
+        le=3,
+        description=(
+            "Rounds one inspection may run while an investigation is enabled. The model may "
+            "stop earlier. Each correction retry adds one."
+        ),
+    )
+    investigation_max_checks: int = Field(
+        default=4, ge=1, le=8, description="Looks one investigation round may make."
     )
     target_selection: TargetSelection = Field(
         default=TargetSelection.SINGLE_SUBJECT,
@@ -463,6 +497,11 @@ def load_config(overrides: AppConfig | None = None) -> AppConfig:
     authority = (_env("DENDRO_REVIEW_AUTHORITY") or ReviewAuthority.RECOMMENDATION.value).strip()
     graph = GraphConfig(
         adaptive_routing=AdaptiveMode((_env("DENDRO_ADAPTIVE_ROUTING", "off") or "off").lower()),
+        investigation=InvestigationMode(
+            (_env("DENDRO_INVESTIGATION") or InvestigationMode.OFF.value).lower()
+        ),
+        investigation_rounds=int(_env("DENDRO_INVESTIGATION_ROUNDS", "2") or "2"),
+        investigation_max_checks=int(_env("DENDRO_INVESTIGATION_MAX_CHECKS", "4") or "4"),
         target_selection=TargetSelection(
             (_env("DENDRO_TARGET_SELECTION") or TargetSelection.SINGLE_SUBJECT.value).lower()
         ),

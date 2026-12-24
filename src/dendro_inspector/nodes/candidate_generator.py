@@ -29,6 +29,7 @@ from dendro_inspector.nodes._support import (
     evidence_context,
     knowledge_context,
     locale_of,
+    looks_context,
 )
 from dendro_inspector.observability.logging import get_logger
 from dendro_inspector.providers.base import (
@@ -79,6 +80,29 @@ def open_world_context(
     return f"## {OPEN_WORLD_SECTION} (project data)\n\n```json\n{body}\n```"
 
 
+def raised_taxa(state: GraphState, subject_ids: tuple[str, ...]) -> dict[str, tuple[str, ...]]:
+    """Alternatives an investigation raised, per subject. Empty without an enabled one."""
+    raised: dict[str, dict[str, None]] = {}
+    for record in state.investigations:
+        for hypothesis in record.plan.hypotheses if record.applied and record.plan else ():
+            if hypothesis.subject_id in subject_ids:
+                raised.setdefault(hypothesis.subject_id, {})[hypothesis.taxon] = None
+    return {subject_id: tuple(taxa) for subject_id, taxa in raised.items()}
+
+
+def raised_context(raised: dict[str, tuple[str, ...]]) -> str:
+    """Names to weigh, without the reasons given for them: a reason is not evidence."""
+    if not raised:
+        return ""
+    body = json.dumps(raised, indent=2)
+    return (
+        "## Alternatives raised while the evidence was investigated\n\n"
+        "Weigh these beside your own. Being listed supports nothing: rank one only on this "
+        "subject's own observations, and leave it out if they do not support it.\n\n"
+        f"```json\n{body}\n```"
+    )
+
+
 async def run(state: GraphState, ctx: NodeContext) -> GraphState:
     evidence = state.evidence
     quality = state.quality
@@ -93,6 +117,8 @@ async def run(state: GraphState, ctx: NodeContext) -> GraphState:
         semantic=ctx.config.graph.semantic_retrieval,
         semantic_limit=ctx.config.graph.semantic_retrieval_limit,
     )
+    raised = raised_taxa(state, quality.usable_subject_ids)
+    shown = {record.taxon for record in retrieved} | {t for taxa in raised.values() for t in taxa}
     retrieval_context = ""
     if ctx.config.graph.semantic_retrieval:
         ctx.recorder.record_card_retrievals(retrieved)
@@ -113,7 +139,9 @@ async def run(state: GraphState, ctx: NodeContext) -> GraphState:
                 for section in (
                     case_context(state.case),
                     evidence_context(evidence),
-                    knowledge_context(ctx, tuple(sorted({record.taxon for record in retrieved}))),
+                    looks_context(state.looks),
+                    raised_context(raised),
+                    knowledge_context(ctx, tuple(sorted(shown))),
                     retrieval_context,
                     open_world_context(evidence, ctx, quality.usable_subject_ids),
                 )

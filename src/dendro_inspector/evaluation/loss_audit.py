@@ -1,0 +1,259 @@
+"""``dendro loss-audit``: where stored runs lost a hypothesis or a piece of evidence.
+
+Label-free by design. A label can say that an answer was wrong, not where the right one was
+lost, and choosing repairs by a label is how a rule set gets fitted to its test photographs.
+This reads what each run recorded and counts losses that are visible without knowing the
+tree:
+
+* a photograph no observation names, whether or not the extractor said why;
+* a trusted reading or a whole photograph that a correction retry did not bring back;
+* a hypothesis that was proposed and refused, or that the evidence opened and nobody weighed;
+* a feature that would tell hypotheses apart, unread, although its organ was read on a photo;
+* a name whose every distinguishing reading comes from one photograph of several;
+* readings of one subject that cannot describe one tree.
+
+None of these is an error by itself, and none is a reason to change a verdict. They say what
+an investigation could have looked at. Hypotheses are judged by today's cards, so one record
+can count differently after a card changes.
+"""
+
+from __future__ import annotations
+
+import json
+from collections import Counter
+from collections.abc import Iterable
+from dataclasses import asdict, dataclass
+from itertools import pairwise
+from pathlib import Path
+from typing import Any
+
+from dendro_inspector.evaluation.coverage_report import collect_paths
+from dendro_inspector.evaluation.trace_replay import (
+    ReplayUnavailableError,
+    StoredRecord,
+    evidence_history_from_trace,
+    investigations_from_trace,
+    load_record,
+    packet_from_trace,
+    proposals_from_trace,
+)
+from dendro_inspector.knowledge.candidate_validation import validate_candidate_set
+from dendro_inspector.knowledge.differential import build_board
+from dendro_inspector.knowledge.evidence_hierarchy import positive_observations_for
+from dendro_inspector.knowledge.loader import KnowledgeBase
+from dendro_inspector.observability.evidence_history import EvidenceRevision
+from dendro_inspector.schemas.candidates import CandidateSet
+from dendro_inspector.schemas.evidence import EvidencePacket, is_positive_reading
+from dendro_inspector.schemas.investigation import HypothesisStatus
+
+
+@dataclass(frozen=True, slots=True)
+class LossReport:
+    """What one stored run lost, as tokens. Counts of these are the whole report."""
+
+    case_id: str
+    source: str
+    #: Subjects given a name, and subjects left without one.
+    named: tuple[str, ...]
+    unnamed: tuple[str, ...]
+    #: None when the trace does not say which photographs were submitted.
+    photographs: int | None
+    unread_photographs: tuple[str, ...]
+    #: ``photograph:feature=value`` for trusted readings a later extraction did not repeat.
+    readings_lost_in_correction: tuple[str, ...]
+    photographs_lost_in_correction: tuple[str, ...]
+    #: ``subject:taxon``.
+    proposed_and_refused: tuple[str, ...]
+    opened_and_not_proposed: tuple[str, ...]
+    #: ``subject:feature``, for organs read on some photograph of that subject.
+    open_on_a_visible_organ: tuple[str, ...]
+    #: Named subjects whose distinguishing readings all come from one photograph of several.
+    named_from_one_photograph: tuple[str, ...]
+    #: ``subject:feature``.
+    conflicting_readings: tuple[str, ...]
+    #: What the looks of an investigation did, by effect. Empty without one.
+    looks: tuple[str, ...]
+
+
+def _trusted_readings(packet: EvidencePacket) -> set[tuple[str, str, str]]:
+    """Trusted positive readings by photograph, feature and value: subjects may be renamed."""
+    return {
+        (observation.image_id, observation.feature, observation.value)
+        for subject in packet.subjects
+        for observation in positive_observations_for(packet, subject.subject_id)
+        if observation.image_id is not None and is_positive_reading(observation.value)
+    }
+
+
+def _photographs(packet: EvidencePacket) -> set[str]:
+    return {row.image_id for row in packet.observations if row.image_id is not None}
+
+
+def _lost_in_corrections(
+    history: tuple[EvidenceRevision, ...],
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """What re-extraction dropped. A round of looks keeps every reading, so it is skipped."""
+    readings: dict[str, None] = {}
+    photographs: dict[str, None] = {}
+    for before, after in pairwise(history):
+        if after.origin == "investigation":
+            continue
+        gone = _trusted_readings(before.effective) - _trusted_readings(after.effective)
+        readings.update(dict.fromkeys(f"{i}:{f}={v}" for i, f, v in sorted(gone)))
+        photographs.update(
+            dict.fromkeys(sorted(_photographs(before.effective) - _photographs(after.effective)))
+        )
+    return tuple(readings), tuple(photographs)
+
+
+def audit_record(record: StoredRecord, knowledge: KnowledgeBase) -> LossReport:
+    history = evidence_history_from_trace(record.trace)
+    packet = packet_from_trace(record.trace)
+    proposed = tuple(CandidateSet.model_validate(row) for row in proposals_from_trace(record.trace))
+    coverage = next((row.photo_coverage for row in history if row.photo_coverage), None)
+    submitted = tuple(photo.image_id for photo in coverage.photos) if coverage else None
+    board = build_board(
+        packet,
+        knowledge,
+        image_ids=submitted or (),
+        proposed=proposed,
+        admitted=tuple(validate_candidate_set(row, packet, knowledge) for row in proposed),
+    )
+    taxon_of = {
+        str(row["subject_id"]): row.get("selected_taxon")
+        for row in record.decisions
+        if row.get("subject_id")
+    }
+    image_of = {row.observation_id: row.image_id for row in packet.observations}
+    several = len(submitted if submitted is not None else set(image_of.values()) - {None}) > 1
+    from_one = []
+    for view in board.hypotheses:
+        images = {image_of.get(item) for item in view.distinguishing_evidence_ids}
+        if several and taxon_of.get(view.subject_id) == view.taxon and len(images) == 1:
+            from_one.append(view.subject_id)
+
+    def hypotheses(status: HypothesisStatus) -> tuple[str, ...]:
+        return tuple(f"{v.subject_id}:{v.taxon}" for v in board.hypotheses if v.status is status)
+
+    readings, photographs = _lost_in_corrections(history)
+    return LossReport(
+        case_id=record.case_id,
+        source=record.source,
+        named=tuple(subject for subject, taxon in taxon_of.items() if taxon),
+        unnamed=tuple(subject for subject, taxon in taxon_of.items() if not taxon),
+        photographs=len(submitted) if submitted is not None else None,
+        unread_photographs=board.unread_image_ids,
+        readings_lost_in_correction=readings,
+        photographs_lost_in_correction=photographs,
+        proposed_and_refused=hypotheses(HypothesisStatus.NOT_ADMITTED),
+        opened_and_not_proposed=hypotheses(HypothesisStatus.NOT_PROPOSED),
+        open_on_a_visible_organ=tuple(
+            f"{q.subject_id}:{q.feature}" for q in board.questions if q.organ_seen_on
+        ),
+        named_from_one_photograph=tuple(from_one),
+        conflicting_readings=tuple(f"{c.subject_id}:{c.feature}" for c in board.conflicts),
+        looks=tuple(
+            entry.effect.value
+            for investigation in investigations_from_trace(record.trace)
+            for entry in investigation.ledger
+        ),
+    )
+
+
+def audit_paths(
+    paths: Iterable[Path], knowledge: KnowledgeBase
+) -> tuple[tuple[LossReport, ...], tuple[str, ...]]:
+    """One report per stored run, and every file that is not a readable one, by name."""
+    reports: list[LossReport] = []
+    skipped: list[str] = []
+    for path in collect_paths(paths):
+        try:
+            record = load_record(path)
+            report = audit_record(record, knowledge) if record is not None else None
+        except (OSError, ValueError, ReplayUnavailableError):
+            report = None
+        if report is None:
+            skipped.append(str(path))
+        else:
+            reports.append(report)
+    return tuple(reports), tuple(skipped)
+
+
+_LOSSES = {
+    "unread_photographs": "a photograph no observation names",
+    "photographs_lost_in_correction": "a photograph a correction did not bring back",
+    "readings_lost_in_correction": "a trusted reading a correction did not bring back",
+    "proposed_and_refused": "a hypothesis proposed and refused by its card",
+    "opened_and_not_proposed": "a card the evidence opens and nobody proposed",
+    "open_on_a_visible_organ": "a telling feature unread on an organ in view",
+    "named_from_one_photograph": "a name resting on one photograph of several",
+    "conflicting_readings": "readings that cannot describe one tree",
+}
+
+
+def summarise(reports: Iterable[LossReport]) -> dict[str, Any]:
+    """Records with each loss, how many of them named nothing, and how often it happened.
+
+    A run that ended before a decision is counted apart: it lost its answer to a failure,
+    which says nothing about hypotheses or evidence.
+    """
+    every = tuple(reports)
+    rows = tuple(row for row in every if row.named or row.unnamed)
+    unnamed = tuple(row for row in rows if not row.named)
+    features = Counter(
+        feature
+        for row in unnamed
+        for feature in {item.split(":", 1)[1] for item in row.open_on_a_visible_organ}
+    )
+    return {
+        "records": len(rows),
+        "records_without_a_name": len(unnamed),
+        "records_without_a_decision": len(every) - len(rows),
+        "photographs": sum(row.photographs or 0 for row in rows),
+        "losses": {
+            name: {
+                "records": sum(bool(getattr(row, name)) for row in rows),
+                "records_without_a_name": sum(bool(getattr(row, name)) for row in unnamed),
+                "occurrences": sum(len(getattr(row, name)) for row in rows),
+            }
+            for name in _LOSSES
+        },
+        "open_features_without_a_name": dict(features.most_common()),
+        "looks": dict(Counter(effect for row in rows for effect in row.looks).most_common()),
+    }
+
+
+def render_text(reports: tuple[LossReport, ...], skipped: tuple[str, ...]) -> str:
+    summary = summarise(reports)
+    lines = [
+        f"records: {summary['records']} ({summary['records_without_a_name']} without a name)",
+        f"photographs submitted, where recorded: {summary['photographs']}",
+        f"ended before a decision, not counted: {summary['records_without_a_decision']}",
+        f"not a readable stored run: {len(skipped)}",
+        "",
+        f"{'records':>8} {'unnamed':>8} {'times':>6}  loss",
+    ]
+    lines += [
+        f"{row['records']:>8} {row['records_without_a_name']:>8} {row['occurrences']:>6}  "
+        f"{_LOSSES[name]}"
+        for name, row in summary["losses"].items()
+    ]
+    if summary["open_features_without_a_name"]:
+        lines += ["", "unread telling features, by unnamed record:"]
+        lines += [
+            f"{count:>8}  {feature}"
+            for feature, count in list(summary["open_features_without_a_name"].items())[:12]
+        ]
+    if summary["looks"]:
+        lines += ["", "what second looks did:"]
+        lines += [f"{count:>8}  {effect}" for effect, count in summary["looks"].items()]
+    return "\n".join(lines)
+
+
+def render_json(reports: tuple[LossReport, ...], skipped: tuple[str, ...]) -> str:
+    payload = {
+        "summary": summarise(reports),
+        "skipped": list(skipped),
+        "records": [asdict(report) for report in reports],
+    }
+    return json.dumps(payload, indent=2, ensure_ascii=False) + "\n"

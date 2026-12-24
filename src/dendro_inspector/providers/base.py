@@ -10,10 +10,12 @@ strictly apart, because conflating them is how an outage becomes a scientific cl
 from __future__ import annotations
 
 import io
+import sys
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from functools import lru_cache
+from importlib.util import find_spec
 from pathlib import Path
 from typing import Any, Protocol, TypeVar
 
@@ -244,6 +246,19 @@ def _warn_pillow_missing_once(max_edge_px: int) -> None:
     )
 
 
+#: A region of an upright photograph: left, top, right, bottom, in thousandths of its
+#: width and height.
+type CropBox = tuple[int, int, int, int]
+
+
+def _crop_pixels(crop: CropBox, size: tuple[int, int]) -> tuple[int, int, int, int]:
+    """The region in pixels, at least one pixel wide and high."""
+    left, top, right, bottom = crop
+    width, height = size
+    x0, y0 = min(left * width // 1000, width - 1), min(top * height // 1000, height - 1)
+    return x0, y0, max(x0 + 1, right * width // 1000), max(y0 + 1, bottom * height // 1000)
+
+
 @lru_cache(maxsize=64)
 def _bounded_bytes(
     path: Path,
@@ -252,10 +267,13 @@ def _bounded_bytes(
     # Part of the cache key only: a file edited in place must not serve stale bytes.
     mtime_ns: int,
     size: int,
+    crop: CropBox | None = None,
 ) -> bytes:
     try:
         from PIL import Image, ImageOps
     except ImportError:
+        if crop is not None:
+            raise
         _warn_pillow_missing_once(max_edge_px)
         return _read_bounded(path)
 
@@ -266,8 +284,12 @@ def _bounded_bytes(
         # orientation tag; dropping the tag without applying it hands the model a tree
         # lying on its side. Every photograph in this project's golden set is tagged.
         upright = ImageOps.exif_transpose(opened)
+        if crop is not None:
+            # Cut before the size bound is applied, so a small region keeps its own pixels.
+            upright = upright.crop(_crop_pixels(crop, upright.size))
         if (
-            max(upright.size) <= max_edge_px
+            crop is None
+            and max(upright.size) <= max_edge_px
             and upright.size == opened.size
             and not _carries_metadata(opened)
         ):
@@ -304,6 +326,19 @@ class ImageInput:
     path: Path
     media_type: str = "image/jpeg"
     max_edge_px: int | None = None
+    crop: CropBox | None = None
+    """Send only this region, cut from the original pixels before ``max_edge_px`` applies."""
+
+    @property
+    def can_be_cropped(self) -> bool:
+        """Whether a region can be cut out of this file here: Pillow, and a raster it re-encodes."""
+        if find_spec("PIL") is None or not self.path.is_file():
+            return False
+        with self.path.open("rb") as handle:
+            try:
+                return _image_media_type(handle.read(12)) in _RESIZABLE_MEDIA_TYPES
+            except InvalidImageError:
+                return False
 
     def read_payload(self) -> tuple[bytes, str]:
         """Prepare the actual format and return bytes with their matching MIME type."""
@@ -314,15 +349,20 @@ class ImageInput:
 
     def read_bytes(self) -> bytes:
         pillow_format = _RESIZABLE_MEDIA_TYPES.get(self.media_type)
-        if self.max_edge_px is None or pillow_format is None:
+        if self.crop is not None and pillow_format is None:
+            # The whole frame must never be passed off as a close-up of part of it.
+            msg = f"cannot cut a region out of {self.media_type} image {self.image_id!r}"
+            raise InvalidImageError(msg)
+        if pillow_format is None or (self.max_edge_px is None and self.crop is None):
             return _read_bounded(self.path)
         stat = self.path.stat()
         return _bounded_bytes(
             self.path,
-            self.max_edge_px,
+            self.max_edge_px or sys.maxsize,
             pillow_format,
             stat.st_mtime_ns,
             stat.st_size,
+            self.crop,
         )
 
 

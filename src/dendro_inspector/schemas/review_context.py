@@ -12,6 +12,7 @@ from dendro_inspector.schemas.candidates import CandidateSet
 from dendro_inspector.schemas.decisions import DecisionStatus
 from dendro_inspector.schemas.evidence import EvidencePacket
 from dendro_inspector.schemas.input import CaseInput
+from dendro_inspector.schemas.investigation import LedgerEntry
 from dendro_inspector.schemas.reviews import Reviewer
 from dendro_inspector.schemas.routing import ReviewQuestion
 from dendro_inspector.schemas.taxon import Confidence, Resolution
@@ -46,6 +47,8 @@ class ReviewProjection(Contract):
     proposed_assessments: tuple[ProposedAssessment, ...] = ()
     questions: tuple[ReviewQuestion, ...] = ()
     """Open questions a targeted review plan addressed to this reviewer. Empty otherwise."""
+    looks: tuple[LedgerEntry, ...] = ()
+    """What an investigation looked at again and what came of it. Empty without one."""
 
     @property
     def evidence_ids(self) -> tuple[str, ...]:

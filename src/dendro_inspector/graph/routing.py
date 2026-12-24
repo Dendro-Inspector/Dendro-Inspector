@@ -4,17 +4,23 @@ Routing is a total function of ``(current node, state, config)``. It performs no
 holds no state, so every branch in the graph is unit-testable without a provider, and the
 termination argument is a property of this module alone:
 
-* the only edge that goes backwards is ``correction_worker -> evidence_extractor``;
-* that edge is taken only while ``state.retries < config.retry_budget``;
-* ``correction_worker`` increments ``retries`` on every pass.
+* ``correction_worker`` starts a backward step. It runs only while
+  ``state.retries < config.retry_budget`` and increments ``retries`` on every pass, so it
+  runs at most ``retry_budget`` times;
+* ``evidence_probe -> evidence_quality`` is the other backward edge, and exists only with an
+  investigation enabled. The probe runs only straight after the investigator, and the
+  investigator appends one record to ``state.investigations`` on every pass. It is reached
+  from ``correction_worker``, which has just raised ``retries``, or from
+  ``candidate_generator`` while ``len(investigations) < investigation_rounds + retries``.
+  So it runs at most ``investigation_rounds + retry_budget`` times.
 
-Therefore the loop can be taken at most ``retry_budget`` times and the graph terminates.
-A spend limit can only remove that edge, never add a pass, so the argument is unchanged.
+Both loops are bounded by configuration and the graph terminates. A spend limit can only
+remove a pass, never add one, so the argument is unchanged.
 """
 
 from __future__ import annotations
 
-from dendro_inspector.config import AdaptiveMode, GraphConfig
+from dendro_inspector.config import AdaptiveMode, GraphConfig, InvestigationMode
 from dendro_inspector.graph.budget import Stage
 from dendro_inspector.graph.definition import NodeName
 from dendro_inspector.graph.state import GraphState
@@ -48,7 +54,48 @@ def route_internal_gate(state: GraphState, config: GraphConfig) -> NodeName:
     return NodeName.ESCALATION_GATE
 
 
+def investigation_due(state: GraphState, config: GraphConfig) -> bool:
+    """Whether the present candidates should be investigated before they are reviewed.
+
+    In shadow mode once, on the first candidates. Enabled, until a round says it is the last
+    or the rounds are used up; a correction retry brings a round of its own.
+    """
+    if config.investigation is InvestigationMode.OFF:
+        return False
+    if not state.investigations:
+        return True
+    return (
+        config.investigation is InvestigationMode.ENABLED
+        and state.investigations[-1].stop_reason is None
+        and len(state.investigations) < config.investigation_rounds + state.retries
+    )
+
+
 def route_candidate_generator(state: GraphState, config: GraphConfig) -> NodeName:
+    """Investigate the candidates first when that is on and due, else take them to review."""
+    if investigation_due(state, config):
+        return NodeName.INVESTIGATOR
+    return route_to_review(state, config)
+
+
+def route_investigation(state: GraphState, config: GraphConfig) -> NodeName:
+    """After the investigator or the probe: look, re-derive, or go on to review.
+
+    ``quality`` is dropped exactly when the evidence changed, and then everything that was
+    derived from the old evidence is derived again by the nodes that derived it before.
+    """
+    record = state.investigations[-1] if state.investigations else None
+    if record is None:
+        msg = "investigation produced no record"
+        raise RoutingError(msg)
+    if record.accepted and record.report is None and record.stop_reason is None:
+        return NodeName.EVIDENCE_PROBE
+    if state.quality is None:
+        return NodeName.EVIDENCE_QUALITY
+    return route_to_review(state, config)
+
+
+def route_to_review(state: GraphState, config: GraphConfig) -> NodeName:
     """Skip review when open-world discovery admitted nothing anywhere.
 
     Only in open-world mode. There the generator can run for a subject no card covers, so
@@ -109,6 +156,9 @@ def next_step(current: NodeName, state: GraphState, config: GraphConfig) -> Node
         case NodeName.CANDIDATE_GENERATOR:
             return route_candidate_generator(state, config)
 
+        case NodeName.INVESTIGATOR | NodeName.EVIDENCE_PROBE:
+            return route_investigation(state, config)
+
         case NodeName.ATTACHMENT_AUTHORITY_GATE:
             if config.adaptive_routing is not AdaptiveMode.OFF:
                 return NodeName.ADAPTIVE_GATE
@@ -126,6 +176,8 @@ def next_step(current: NodeName, state: GraphState, config: GraphConfig) -> Node
             return route_internal_gate(state, config)
 
         case NodeName.CORRECTION_WORKER:
+            if config.investigation is InvestigationMode.ENABLED:
+                return NodeName.INVESTIGATOR
             return NodeName.EVIDENCE_EXTRACTOR
 
         case NodeName.ABSTAIN:

@@ -11,7 +11,6 @@ from dendro_inspector.knowledge.evidence_hierarchy import (
     confidence_ceiling,
     family_of,
     is_colour_feature,
-    positive_observations_for,
     project_evidence,
     project_observation,
     resolution_ceiling,
@@ -19,6 +18,7 @@ from dendro_inspector.knowledge.evidence_hierarchy import (
 )
 from dendro_inspector.knowledge.loader import KnowledgeBase
 from dendro_inspector.knowledge.taxon_cards import (
+    contradicted_by,
     match_card,
     missing_decisive_features,
     self_contradiction_hits,
@@ -518,9 +518,7 @@ def validate_candidate_set_with_report(
             # Kept in step with `cards_in_play` deliberately. The retrieval filter is safe
             # only while admission cannot keep a taxon retrieval would not have shown, and
             # the contract test asserts exactly that containment.
-            or self_contradiction_hits(
-                card, positive_observations_for(evidence, candidate_set.subject_id)
-            )
+            or contradicted_by(card, evidence, candidate_set.subject_id)
         ):
             rejected.append(candidate.taxon)
             dropped.extend(supporting)

@@ -57,6 +57,8 @@ flowchart TD
     EVIDENCE_QUALITY{Evidence quality gate}
     PHOTO_PLANNER[Additional photo planner]
     CANDIDATE_GENERATOR[Candidate generator]
+    INVESTIGATOR[Investigator: what would tell them apart?]
+    EVIDENCE_PROBE[Evidence probe: looks without the hypotheses]
     ATTACHMENT_AUTHORITY_GATE[Attachment authority gate]
     ADAPTIVE_GATE{Which reviewers are needed?}
     BOTANICAL_REVIEWER[Botanical reviewer]
@@ -83,6 +85,13 @@ flowchart TD
     EVIDENCE_QUALITY -->|usable| CANDIDATE_GENERATOR
     CANDIDATE_GENERATOR --> ATTACHMENT_AUTHORITY_GATE
     CANDIDATE_GENERATOR -->|open world: nothing admitted| FINAL_DECISION
+    CANDIDATE_GENERATOR -->|investigation on| INVESTIGATOR
+    INVESTIGATOR -->|checks to make| EVIDENCE_PROBE
+    INVESTIGATOR -->|nothing to check| ATTACHMENT_AUTHORITY_GATE
+    INVESTIGATOR -->|open world: nothing admitted| FINAL_DECISION
+    EVIDENCE_PROBE -->|evidence changed| EVIDENCE_QUALITY
+    EVIDENCE_PROBE -->|nothing new| ATTACHMENT_AUTHORITY_GATE
+    EVIDENCE_PROBE -->|open world: nothing admitted| FINAL_DECISION
     ATTACHMENT_AUTHORITY_GATE --> BOTANICAL_REVIEWER
     ATTACHMENT_AUTHORITY_GATE --> CONFUSION_REVIEWER
     ATTACHMENT_AUTHORITY_GATE --> CONFIDENCE_REVIEWER
@@ -97,6 +106,7 @@ flowchart TD
     REVIEW_SYNTHESIZER --> INTERNAL_GATE
     INTERNAL_GATE -->|correctable failure| CORRECTION_WORKER
     CORRECTION_WORKER --> EVIDENCE_EXTRACTOR
+    CORRECTION_WORKER -->|investigation on| INVESTIGATOR
     INTERNAL_GATE -->|unresolvable| ABSTAIN
     INTERNAL_GATE -->|pass| ESCALATION_GATE
     ESCALATION_GATE -->|no| FINAL_DECISION
@@ -396,17 +406,19 @@ execution trace, tying an answer to the exact admitted bundle.
 
 ## How it is evaluated
 
-Changes are decided by measurement, at three levels that answer different questions:
+Changes are decided by measurement, at levels that answer different questions:
 
 | Level | Runs on | Question it answers | Where it runs |
 | --- | --- | --- | --- |
 | Conformance suite, `dendro eval --suite public` | Hand-built cases replayed from recorded provider responses | Does the machinery follow its contracts, and does any claim outrun its evidence tier? | CI, on every pull request and every push to `main` |
 | Offline replay, `dendro coverage-audit --replay` | Traces of earlier live runs | What would another policy have answered on the same evidence, with no model call? | Locally, on your own traces |
+| Loss audit, `dendro loss-audit` | The same traces, without labels | Where did a hypothesis or a piece of evidence drop out? | Locally, on your own traces |
 | Labelled live runs, `dendro coverage-audit --labels` | Real photographs with a reference genus | How often is the name right, wrong, broader than the label, or missing? | Locally; the maintainers' photographs are not redistributable |
 
 The first is a conformance and regression suite, not an accuracy benchmark: its cases are
-synthetic by design, and a green run says nothing about real photographs. The other two are
-how a change in behaviour is judged. Experimental policies ship off by default, so they can
+synthetic by design, and a green run says nothing about real photographs. The loss audit says
+where to look, not whether an answer was right. Offline replay and labelled runs are how a
+change in behaviour is judged. Experimental policies ship off by default, so they can
 be compared with the released behaviour on recorded runs first.
 
 One level is missing. No independent held-out set exists yet. `dendro heldout-check`

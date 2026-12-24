@@ -17,10 +17,11 @@ rather than hoped for:
 
 from __future__ import annotations
 
-from dendro_inspector.config import Adapter, Role, TargetSelection
+from dendro_inspector.config import Role, TargetSelection
 from dendro_inspector.graph.executor import NodeContext
 from dendro_inspector.graph.state import GraphState
 from dendro_inspector.nodes._support import (
+    available_image_ids,
     case_context,
     case_image_inputs,
     evidence_value_vocabulary_context,
@@ -147,19 +148,11 @@ async def run(state: GraphState, ctx: NodeContext) -> GraphState:
 
     provider = ctx.providers.get(Role.PRIMARY)
     images = case_image_inputs(state, ctx)
-    # Explicit fixture replay consumes synthetic evidence, not photograph bytes. It may
-    # reference declared fixture images, but still cannot invent an undeclared image id.
-    replay = (
-        ctx.config.provider_for(Role.PRIMARY).adapter is Adapter.FAKE
-        and provider.adapter_name == "fake"
-    )
-    available_image_ids = frozenset(
-        state.case.image_ids if replay else (image.image_id for image in images)
-    )
+    image_ids = available_image_ids(state, ctx, images)
 
     def validate_images(packet: GeneratedEvidencePacket) -> None:
         try:
-            packet.validate_image_references(available_image_ids)
+            packet.validate_image_references(image_ids)
         except ValueError as exc:
             raise StructuredOutputError(str(exc)) from exc
 
@@ -198,7 +191,7 @@ async def run(state: GraphState, ctx: NodeContext) -> GraphState:
         if proposed_target in unseen:
             proposed_target = None
     # Against the raw response: a component subject still names its photographs there.
-    coverage = photo_coverage(state.case.image_ids, available_image_ids, generated)
+    coverage = photo_coverage(state.case.image_ids, image_ids, generated)
     if coverage.missing_image_ids:
         get_logger(NODE).warning(
             "photos_unaccounted",
