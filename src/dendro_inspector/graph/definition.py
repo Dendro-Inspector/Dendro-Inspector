@@ -24,6 +24,8 @@ class NodeName(StrEnum):
     EVIDENCE_QUALITY = "evidence_quality"
     PHOTO_PLANNER = "photo_planner"
     CANDIDATE_GENERATOR = "candidate_generator"
+    INVESTIGATOR = "investigator"
+    EVIDENCE_PROBE = "evidence_probe"
     ATTACHMENT_AUTHORITY_GATE = "attachment_authority_gate"
     ADAPTIVE_GATE = "adaptive_gate"
     BOTANICAL_REVIEWER = "botanical_reviewer"
@@ -60,6 +62,8 @@ NODE_KINDS: dict[NodeName, NodeKind] = {
     NodeName.EVIDENCE_EXTRACTOR: NodeKind.EXECUTABLE,
     NodeName.PHOTO_PLANNER: NodeKind.EXECUTABLE,
     NodeName.CANDIDATE_GENERATOR: NodeKind.EXECUTABLE,
+    NodeName.INVESTIGATOR: NodeKind.EXECUTABLE,
+    NodeName.EVIDENCE_PROBE: NodeKind.EXECUTABLE,
     NodeName.ATTACHMENT_AUTHORITY_GATE: NodeKind.EXECUTABLE,
     NodeName.ADAPTIVE_GATE: NodeKind.DECISION,
     NodeName.BOTANICAL_REVIEWER: NodeKind.EXECUTABLE,
@@ -83,6 +87,8 @@ DISPLAY_LABELS: dict[NodeName, str] = {
     NodeName.EVIDENCE_QUALITY: "Evidence quality gate",
     NodeName.PHOTO_PLANNER: "Additional photo planner",
     NodeName.CANDIDATE_GENERATOR: "Candidate generator",
+    NodeName.INVESTIGATOR: "Investigator: what would tell them apart?",
+    NodeName.EVIDENCE_PROBE: "Evidence probe: looks without the hypotheses",
     NodeName.ATTACHMENT_AUTHORITY_GATE: "Attachment authority gate",
     NodeName.ADAPTIVE_GATE: "Which reviewers are needed?",
     NodeName.BOTANICAL_REVIEWER: "Botanical reviewer",
@@ -119,6 +125,13 @@ GRAPH_EDGES: tuple[Edge, ...] = (
     Edge(NodeName.EVIDENCE_QUALITY, NodeName.CANDIDATE_GENERATOR, "usable"),
     Edge(NodeName.CANDIDATE_GENERATOR, NodeName.ATTACHMENT_AUTHORITY_GATE),
     Edge(NodeName.CANDIDATE_GENERATOR, NodeName.FINAL_DECISION, "open world: nothing admitted"),
+    Edge(NodeName.CANDIDATE_GENERATOR, NodeName.INVESTIGATOR, "investigation on"),
+    Edge(NodeName.INVESTIGATOR, NodeName.EVIDENCE_PROBE, "checks to make"),
+    Edge(NodeName.INVESTIGATOR, NodeName.ATTACHMENT_AUTHORITY_GATE, "nothing to check"),
+    Edge(NodeName.INVESTIGATOR, NodeName.FINAL_DECISION, "open world: nothing admitted"),
+    Edge(NodeName.EVIDENCE_PROBE, NodeName.EVIDENCE_QUALITY, "evidence changed"),
+    Edge(NodeName.EVIDENCE_PROBE, NodeName.ATTACHMENT_AUTHORITY_GATE, "nothing new"),
+    Edge(NodeName.EVIDENCE_PROBE, NodeName.FINAL_DECISION, "open world: nothing admitted"),
     Edge(NodeName.ATTACHMENT_AUTHORITY_GATE, NodeName.BOTANICAL_REVIEWER),
     Edge(NodeName.ATTACHMENT_AUTHORITY_GATE, NodeName.CONFUSION_REVIEWER),
     Edge(NodeName.ATTACHMENT_AUTHORITY_GATE, NodeName.CONFIDENCE_REVIEWER),
@@ -133,6 +146,7 @@ GRAPH_EDGES: tuple[Edge, ...] = (
     Edge(NodeName.REVIEW_SYNTHESIZER, NodeName.INTERNAL_GATE),
     Edge(NodeName.INTERNAL_GATE, NodeName.CORRECTION_WORKER, "correctable failure"),
     Edge(NodeName.CORRECTION_WORKER, NodeName.EVIDENCE_EXTRACTOR),
+    Edge(NodeName.CORRECTION_WORKER, NodeName.INVESTIGATOR, "investigation on"),
     Edge(NodeName.INTERNAL_GATE, NodeName.ABSTAIN, "unresolvable"),
     Edge(NodeName.INTERNAL_GATE, NodeName.ESCALATION_GATE, "pass"),
     Edge(NodeName.ESCALATION_GATE, NodeName.FINAL_DECISION, "no"),

@@ -29,6 +29,10 @@ node_prompts:
       sha256: da8c4d9d44e724f05822ee36b9719d1d42c3a5db3dff1f035a59de884096d026
     - file: evidence-extractor.md
       sha256: 53f648a64a4d24aceea65a72c4422b85ff9a0b9d9e773bffeeb93443408c9156
+    - file: evidence-probe.md
+      sha256: 893b31ff5b6a7ff6c4d7b41515a0d767c6b3879d64e02ef6fe015f773fceffc5
+    - file: investigator.md
+      sha256: 07bf424ac5a1df49373c50657df866f73c4f293c2dc0f2d232f39698eae2b7c6
     - file: planner.md
       sha256: c019496ccbd4d81124de4a5ad55d264d6e5ed294cab87f66f4b7f5fa84e9cf50
     - file: response-composer.md

@@ -3,7 +3,7 @@
 - **Status:** Current
 - **Owner:** Dendro Inspector maintainers
 - **Date:** 2026-09-06
-- **Last-verified:** 2026-09-06
+- **Last-verified:** 2026-12-24
 
 Three logical roles. Business logic names only these; which vendor and model satisfies each is
 configuration.
@@ -418,6 +418,70 @@ order, and do not enable it on a deployment before the last step:
 2. `shadow` on live runs, to count routes and failed rules at no extra model cost.
 3. A held-out set ([evaluation](evaluation.md#the-held-out-set)), with the wrong-name rate
    compared between the full review and the plan.
+
+## Adaptive investigation (experimental)
+
+The released graph reads the photographs once, before any hypothesis exists. Everything after
+that argues about the same list of readings. `GraphConfig.investigation` (env
+`DENDRO_INVESTIGATION`) lets hypotheses send the graph back to the photographs with a
+question. It is `off` by default.
+
+| Mode | What happens |
+| --- | --- |
+| `off` | Neither node runs. Every prompt and call is as released. |
+| `shadow` | One round is run and recorded in the trace's `investigations`. Evidence, reviews and answer are as released, also when one of its calls fails. Costs up to two model calls. Not run under a spend limit, where those calls could displace a later stage. |
+| `enabled` | What the looks found is merged into the evidence, and quality, candidates and reviews are derived from it. A correction retry looks again instead of extracting everything anew. |
+
+`DENDRO_INVESTIGATION_ROUNDS` (default 2, at most 3) bounds the rounds and
+`DENDRO_INVESTIGATION_MAX_CHECKS` (default 4, at most 8) the looks in one.
+
+**One round.**
+
+1. Code states the open differential from the evidence and the cards
+   (`knowledge/differential.py`): every hypothesis with the readings that distinguish it, fit
+   it or contradict it, cards the evidence opens and nobody proposed included; features that
+   would separate them and are unread; how many photographs stand behind each reading that
+   matters; readings that cannot describe one tree; photographs nothing was read from.
+2. The **investigator** sees that board and the photographs, and decides. It may take up an
+   open question, ask something the board does not list, test the leader's own evidence,
+   raise an alternative, or stop. There is no order or quota to satisfy.
+3. Code refuses a check that names an unknown subject or photograph, repeats a question, asks
+   again what was already read without saying it is a second look, or names a taxon.
+4. The **probe** makes the looks. It is not told the hypotheses, the earlier readings, the
+   caption or the user's words. It gets the photograph, a close-up cut from the original file
+   when a region was given, another photograph of the same subject to compare, and every value
+   the project knows for the feature.
+5. Code merges the results (`knowledge/evidence_ledger.py`) and records one entry per look.
+
+| What the look found | What happens to the evidence |
+| --- | --- |
+| A feature nobody had read there | One new observation, under the same trust rules as any other |
+| The same value again | Nothing. One photograph agreeing with itself is not a second witness |
+| A declared narrower value | Added beside the general one |
+| A different value | Both stay in the packet and neither supports anything; the answer says so |
+| The part is not attached, or it is another tree | The reading no longer supports anything |
+| Either of these two, of a reading that ruled a tree out | That tree stays ruled out |
+| It cannot tell, or cannot tell whose it is | Nothing |
+
+**What stays the same.** The board, the plan and a raised alternative are not evidence. A
+name still needs a trusted, distinguishing reading on its card; confidence caps, reviewer
+findings, escalation and abstention apply unchanged, because new evidence re-enters the graph
+at the quality gate. A look can lower trust in an earlier reading and never raise it. It takes
+away support, not an objection: the caller that chooses the looks knows the hypotheses, and
+must not be able to clear one by having the evidence against it read again. What
+the uploader vouched for is not taken away by a close view that cannot show the tree; their
+word covers the parts in that photograph and not a trunk behind them.
+
+**What it can change for the worse.** Every look is another chance of a misreading, and a
+misread distinguishing feature can earn a wrong name that the released graph would have
+withheld. A false disagreement can withdraw a right one. The investigator chooses where to
+look knowing the hypotheses, so a one-sided choice of looks is possible even though each look
+is blind.
+
+**Measured so far: nothing about accuracy.** No live run has been made. What was measured,
+what it does not show and how to compare the arms on held-out photographs are in
+[`docs/specs/adaptive-investigation.md`](specs/adaptive-investigation.md). Do not enable it on
+a deployment before that comparison.
 
 ## Cost
 

@@ -3,7 +3,7 @@
 - **Status:** Draft
 - **Owner:** Dendro Inspector maintainers
 - **Date:** 2026-09-02
-- **Last-verified:** 2026-09-02
+- **Last-verified:** 2026-12-24
 
 Three draft specifications, originally written against the working tree at `d6f8247`.
 Phase 0's tests and base telemetry are implemented, as are hardening C1 through C6 (C4 pulled
@@ -20,6 +20,10 @@ the one place that says in which order they land and which decisions gate them.
 A fourth document is not a design specification and has no place in the order below:
 [`v1-heldout-protocol.md`](v1-heldout-protocol.md) fixes, before any result exists, how
 the held-out run for v1.0.0 is scored and which result leads to which decision.
+
+[`adaptive-investigation.md`](adaptive-investigation.md) stands outside that order as well. It
+records why hypotheses may send the graph back to the photographs, what is implemented behind
+a setting that is off by default, and the held-out comparison it needs before it is used.
 
 ## Order of work
 

@@ -55,6 +55,7 @@ from dendro_inspector.observability.logging import get_logger
 from dendro_inspector.schemas.candidates import CardRetrieval
 from dendro_inspector.schemas.decisions import AuthorityCheckStatus
 from dendro_inspector.schemas.evidence import KnowledgeCoverage
+from dendro_inspector.schemas.investigation import InvestigationRecord
 from dendro_inspector.schemas.review_context import ReviewProjection
 from dendro_inspector.schemas.routing import RoutingAssessment
 from dendro_inspector.schemas.taxon import Confidence, Resolution
@@ -203,6 +204,7 @@ class TraceRecorder:
         self._candidate_validation_history: list[CandidateValidationRecord] = []
         self._card_retrievals: list[CardRetrieval] = []
         self._routing_history: list[RoutingAssessment] = []
+        self._investigations: dict[int, InvestigationRecord] = {}
         self._evidence_context: EvidenceContextRecord | None = None
         self._plan: PlanRecord | None = None
         self._candidate_validations: dict[str, CandidateValidationRecord] = {}
@@ -227,6 +229,15 @@ class TraceRecorder:
     def record_routing(self, plan: RoutingAssessment) -> None:
         """Keep one round's review plan, whether the graph follows it or only measures it."""
         self._routing_history.append(plan)
+
+    def record_investigation(self, record: InvestigationRecord) -> None:
+        """Keep one round. The probe's record of a round replaces the investigator's."""
+        self._investigations[record.round_index] = record
+
+    @property
+    def evidence_revision(self) -> int | None:
+        """The packet the run is working from, or None before the first extraction."""
+        return self._evidence_revision or None
 
     def _model_called(self, stage: str, round_index: int, reviewer: Reviewer) -> bool:
         """Whether a recorded review came from a model call or from code alone."""
@@ -283,6 +294,7 @@ class TraceRecorder:
         retry_index: int = 0,
         attestations: tuple[AttestationOutcome, ...] = (),
         photo_coverage: PhotoCoverage | None = None,
+        origin: Literal["extraction", "investigation"] = "extraction",
     ) -> None:
         """Keep the evidence ledger: attribution, reading and trust per observation.
 
@@ -318,6 +330,7 @@ class TraceRecorder:
         self._evidence_history.append(
             EvidenceRevision(
                 revision=self._evidence_revision,
+                origin=origin,
                 retry_index=retry_index,
                 raw=generated,
                 effective=evidence,
@@ -795,6 +808,7 @@ class TraceRecorder:
             candidate_validation_history=tuple(self._candidate_validation_history),
             card_retrievals=tuple(self._card_retrievals),
             routing_history=tuple(self._routing_history),
+            investigations=tuple(self._investigations.values()),
             observation_uses=self._observation_uses(),
             plan=self._plan,
             review_rounds=tuple(self._review_rounds.values()),

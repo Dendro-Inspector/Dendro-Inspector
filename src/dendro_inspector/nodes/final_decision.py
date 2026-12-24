@@ -818,7 +818,7 @@ def validated_ground(
             observation.observation_id
             for observation in evidence.observations_for(subject_id)
             if project_observation(observation).supports_identification
-        }
+        } | {held.observation_id for held in evidence.objections_for(subject_id)}
         if cited.intersection(trusted.intersection(match.contradiction_hits)) or (
             cited.intersection(match.self_contradiction_hits)
         ):
@@ -1938,7 +1938,7 @@ def held_back_hypothesis(
         observation.observation_id
         for observation in evidence.observations_for(subject_id)
         if project_observation(observation).supports_identification
-    }
+    } | {held.observation_id for held in evidence.objections_for(subject_id)}
     if trusted.intersection(match.contradiction_hits) or match.contradicts_own_card:
         return None
     below = {bound.source for bound in composed.bounds if resolution_rank(bound.value) < level}

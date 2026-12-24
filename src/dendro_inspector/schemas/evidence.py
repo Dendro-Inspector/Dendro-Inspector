@@ -20,11 +20,11 @@ Two further distinctions the extractor must preserve:
 from __future__ import annotations
 
 import re
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from enum import StrEnum
 from typing import Any
 
-from pydantic import Field, model_validator
+from pydantic import Field, PrivateAttr, model_validator
 
 from dendro_inspector.schemas.base import (
     Contract,
@@ -539,6 +539,12 @@ class EvidencePacket(Contract):
     possible_multiple_taxa: bool = False
     instruction_like_content_detected: bool = False
 
+    #: Trusted readings as they stood before a second look took their support away. Private
+    #: because a model must neither be asked for it nor able to send it, and because every
+    #: packet and prompt without an investigation stays byte for byte what it was. A dump
+    #: leaves it out; ``GraphState.objections`` owns it and puts it back.
+    _objections: tuple[Observation, ...] = PrivateAttr(default=())
+
     @model_validator(mode="after")
     def _referential_integrity(self) -> EvidencePacket:
         subject_ids = {subject.subject_id for subject in self.subjects}
@@ -647,6 +653,17 @@ class EvidencePacket(Contract):
     def observations_for(self, subject_id: str) -> tuple[Observation, ...]:
         """Return only this subject's observations — the anti-leakage accessor."""
         return tuple(o for o in self.observations if o.subject_id == subject_id)
+
+    def objections_for(self, subject_id: str) -> tuple[Observation, ...]:
+        """This subject's readings that support nothing any more and still contradict."""
+        return tuple(o for o in self._objections if o.subject_id == subject_id)
+
+    def with_objections(self, readings: Iterable[Observation]) -> EvidencePacket:
+        """The same packet holding ``readings`` against what they contradict, first one kept."""
+        held = {o.observation_id: o for o in (*readings, *self._objections)}
+        packet = self.model_copy()
+        packet._objections = tuple(held.values())
+        return packet
 
     def visible_observations_for(self, subject_id: str) -> tuple[Observation, ...]:
         """Return this subject's observations that were actually resolvable in the frame."""

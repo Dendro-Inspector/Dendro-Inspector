@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 
-from dendro_inspector.config import Role
+from dendro_inspector.config import Adapter, Role
 from dendro_inspector.graph.executor import NodeContext
 from dendro_inspector.graph.projections import ReviewProjectionError
 from dendro_inspector.graph.state import GraphState
@@ -22,6 +22,7 @@ from dendro_inspector.providers.base import OUTPUT_SUBJECT_IDS, ImageInput, requ
 from dendro_inspector.schemas.candidates import CandidateSet
 from dendro_inspector.schemas.evidence import EvidencePacket
 from dendro_inspector.schemas.input import CaseInput
+from dendro_inspector.schemas.investigation import LedgerEntry
 from dendro_inspector.schemas.review_context import ProposedAssessment, ReviewProjection
 from dendro_inspector.schemas.reviews import (
     FindingOrigin,
@@ -76,6 +77,48 @@ def image_inputs(
 def case_image_inputs(state: GraphState, ctx: NodeContext) -> tuple[ImageInput, ...]:
     """The case images every node sends, bounded by the configured transmit size."""
     return image_inputs(state.case, max_edge_px=ctx.config.graph.image_max_edge_px)
+
+
+def available_image_ids(
+    state: GraphState, ctx: NodeContext, images: tuple[ImageInput, ...]
+) -> frozenset[str]:
+    """The photographs a model call can be asked about.
+
+    Explicit fixture replay consumes synthetic evidence, not photograph bytes. It may
+    reference declared fixture images, but still cannot invent an undeclared image id.
+    """
+    replay = (
+        ctx.config.provider_for(Role.PRIMARY).adapter is Adapter.FAKE
+        and ctx.providers.get(Role.PRIMARY).adapter_name == "fake"
+    )
+    return frozenset(state.case.image_ids if replay else (image.image_id for image in images))
+
+
+def looks_context(looks: tuple[LedgerEntry, ...]) -> str:
+    """What was looked at again and what came of it. Empty when nothing was.
+
+    Shown to whoever ranks or reviews afterwards. A look that agreed leaves no trace in the
+    evidence packet, and one that could not tell leaves none either, so without this a
+    reviewer asks for the check that has just been made. It names no hypothesis.
+    """
+    if not looks:
+        return ""
+    body = json.dumps(
+        [entry.model_dump(mode="json", exclude_none=True) for entry in looks],
+        indent=2,
+        ensure_ascii=False,
+    )
+    return (
+        "## Second looks already made (deterministic record)\n\n"
+        "Each entry is one feature read again in one photograph by a call that was not told "
+        "why it was asked. `added` and `refined` readings are in the evidence packet. "
+        "`confirmed` means two looks at the same photograph agreed, which is not a second "
+        "piece of evidence. `contested` means they disagreed: neither supports anything. "
+        "Where `still_objects` is true the earlier reading still counts against the trees it "
+        "does not fit. "
+        "`not_resolved` means the photograph does not show it, not that it is absent.\n\n"
+        f"```json\n{body}\n```"
+    )
 
 
 def case_context(case: CaseInput) -> str:
@@ -238,6 +281,8 @@ async def review_call(
     declared = declared_diagnostic_context(ctx, projection)
     if declared is not None:
         context_parts.append(declared)
+    if projection.looks:
+        context_parts.append(looks_context(projection.looks))
     if projection.questions:
         context_parts.append(review_questions_context(projection.questions))
     context = "\n\n".join(context_parts)

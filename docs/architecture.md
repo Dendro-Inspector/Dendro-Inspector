@@ -3,7 +3,7 @@
 - **Status:** Current
 - **Owner:** Dendro Inspector maintainers
 - **Date:** 2026-09-06
-- **Last-verified:** 2026-09-06
+- **Last-verified:** 2026-12-24
 
 ## The problem this shape solves
 
@@ -514,6 +514,7 @@ Which nodes call a model, and which do not, is a deliberate line:
 | planner | input guard |
 | evidence extractor | evidence quality gate |
 | candidate generator | review synthesis (admissibility) |
+| investigator, evidence probe (experimental, off by default) | which looks are made, and what they do to the evidence |
 | botanical / confusion / confidence reviewers | provisional decision and escalation gate |
 | arbiter | correction worker, abstain |
 | | final decision engine |
@@ -599,6 +600,13 @@ repaired. An empty `image_outcomes` is left out of a packet's digest, so a packe
 before the field existed keeps its hash. A revision without `photo_coverage` was written
 before schema 6, and its coverage is unknown rather than complete. The batch summary reports
 coverage for every case that has a trace, failed cases included.
+
+Trace schema 7 adds `investigations`, one record per round of an
+[investigation](model-roles.md#adaptive-investigation-experimental), and `origin` on each
+revision. `extraction` is a packet a model returned. `investigation` is the revision before
+it with one round's looks merged in by code; it has no raw packet, and its looks are in the
+round whose `evidence_revision` it follows. Older traces have neither field and read as
+extractions without an investigation.
 
 Each raw/effective packet has a canonical JSON SHA-256. The
 [`EvidenceRevision`](../src/dendro_inspector/observability/evidence_history.py) contract checks
@@ -701,12 +709,18 @@ differs, and exits 1 when one does. A digest detects a difference; it is not a s
 
 Provable from `graph/routing.py` alone:
 
-1. the only backward edge is `correction_worker -> evidence_extractor`
-   (asserted in `tests/contract/test_graph_contract.py`);
-2. it is taken only while `state.retries < config.retry_budget`;
-3. `correction_worker` increments `retries` on every pass.
+1. the backward edges are the two out of `correction_worker` (to `evidence_extractor`, or to
+   `investigator` with an investigation enabled) and `evidence_probe -> evidence_quality`
+   (the list is asserted in `tests/contract/test_graph_contract.py`);
+2. `correction_worker` runs only while `state.retries < config.retry_budget` and increments
+   `retries` on every pass, so it runs at most `retry_budget` times;
+3. `evidence_probe` runs only after `investigator`, which appends one record to
+   `state.investigations` on every pass and is reached either from `correction_worker` or
+   while `len(investigations) < investigation_rounds + retries`, so it runs at most
+   `investigation_rounds + retry_budget` times.
 
-Therefore the loop runs at most `retry_budget` times (1 in v0.1) and the graph terminates.
+Therefore both loops are bounded by configuration and the graph terminates. With an
+investigation off, the default, the second loop does not exist.
 When the budget is spent, routing degrades to abstention rather than looping. `max_steps` is
 a backstop against a routing bug, not the primary guarantee.
 

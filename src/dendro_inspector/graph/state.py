@@ -10,13 +10,14 @@ from __future__ import annotations
 
 from typing import Any, Self
 
-from pydantic import Field
+from pydantic import Field, model_validator
 
 from dendro_inspector.schemas.base import Contract, FeaturePath, Identifier, ShortText, ValueToken
 from dendro_inspector.schemas.candidates import CandidateSet, OpenWorldCandidate
 from dendro_inspector.schemas.decisions import AuthorityCheckTrace, CaseResponse, FinalDecision
-from dendro_inspector.schemas.evidence import EvidencePacket, KnowledgeCoverage
+from dendro_inspector.schemas.evidence import EvidencePacket, KnowledgeCoverage, Observation
 from dendro_inspector.schemas.input import CaseInput
+from dendro_inspector.schemas.investigation import InvestigationRecord, LedgerEntry
 from dendro_inspector.schemas.reviews import CorrectionDirective, ReviewResult, ReviewSynthesis
 from dendro_inspector.schemas.routing import RoutingAssessment
 from dendro_inspector.schemas.taxon import Resolution
@@ -152,6 +153,20 @@ class GraphState(Contract):
             "may claim."
         ),
     )
+    investigations: tuple[InvestigationRecord, ...] = Field(
+        default=(),
+        description=(
+            "One record per investigation round, in order. Read by routing, by the next "
+            "round, and by the nodes that are told which looks were already made."
+        ),
+    )
+    objections: tuple[Observation, ...] = Field(
+        default=(),
+        description=(
+            "Trusted readings as they stood before a look lowered them. They support nothing "
+            "any more, and a taxon they contradicted stays contradicted."
+        ),
+    )
     authority_checks: tuple[AuthorityCheckTrace, ...] = Field(
         default=(),
         description="One deterministic attachment-authority record per subject.",
@@ -203,6 +218,12 @@ class GraphState(Contract):
             not self.abstention_bounds or self.abstention_for(subject_id) is not None
         )
 
+    @model_validator(mode="after")
+    def _evidence_holds_the_objections(self) -> Self:
+        if self.objections and self.evidence is not None:
+            self.__dict__["evidence"] = self.evidence.with_objections(self.objections)
+        return self
+
     def evolve(self, **changes: Any) -> Self:
         """Return a new state with ``changes`` applied and re-validated."""
         data = self.model_dump()
@@ -239,6 +260,13 @@ class GraphState(Contract):
         if self.evidence is None:
             return ()
         return tuple(subject.subject_id for subject in self.evidence.subjects)
+
+    @property
+    def looks(self) -> tuple[LedgerEntry, ...]:
+        """Every look an enabled investigation made. A shadow round's are only recorded."""
+        return tuple(
+            entry for record in self.investigations if record.applied for entry in record.ledger
+        )
 
     @property
     def arbiter_used(self) -> bool:

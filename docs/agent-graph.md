@@ -3,7 +3,7 @@
 - **Status:** Current
 - **Owner:** Dendro Inspector maintainers
 - **Date:** 2026-09-05
-- **Last-verified:** 2026-09-05
+- **Last-verified:** 2026-12-24
 
 The graph is declared once in
 [`graph/definition.py`](../src/dendro_inspector/graph/definition.py). The diagram below,
@@ -20,6 +20,8 @@ flowchart TD
     EVIDENCE_QUALITY{Evidence quality gate}
     PHOTO_PLANNER[Additional photo planner]
     CANDIDATE_GENERATOR[Candidate generator]
+    INVESTIGATOR[Investigator: what would tell them apart?]
+    EVIDENCE_PROBE[Evidence probe: looks without the hypotheses]
     ATTACHMENT_AUTHORITY_GATE[Attachment authority gate]
     ADAPTIVE_GATE{Which reviewers are needed?}
     BOTANICAL_REVIEWER[Botanical reviewer]
@@ -46,6 +48,13 @@ flowchart TD
     EVIDENCE_QUALITY -->|usable| CANDIDATE_GENERATOR
     CANDIDATE_GENERATOR --> ATTACHMENT_AUTHORITY_GATE
     CANDIDATE_GENERATOR -->|open world: nothing admitted| FINAL_DECISION
+    CANDIDATE_GENERATOR -->|investigation on| INVESTIGATOR
+    INVESTIGATOR -->|checks to make| EVIDENCE_PROBE
+    INVESTIGATOR -->|nothing to check| ATTACHMENT_AUTHORITY_GATE
+    INVESTIGATOR -->|open world: nothing admitted| FINAL_DECISION
+    EVIDENCE_PROBE -->|evidence changed| EVIDENCE_QUALITY
+    EVIDENCE_PROBE -->|nothing new| ATTACHMENT_AUTHORITY_GATE
+    EVIDENCE_PROBE -->|open world: nothing admitted| FINAL_DECISION
     ATTACHMENT_AUTHORITY_GATE --> BOTANICAL_REVIEWER
     ATTACHMENT_AUTHORITY_GATE --> CONFUSION_REVIEWER
     ATTACHMENT_AUTHORITY_GATE --> CONFIDENCE_REVIEWER
@@ -60,6 +69,7 @@ flowchart TD
     REVIEW_SYNTHESIZER --> INTERNAL_GATE
     INTERNAL_GATE -->|correctable failure| CORRECTION_WORKER
     CORRECTION_WORKER --> EVIDENCE_EXTRACTOR
+    CORRECTION_WORKER -->|investigation on| INVESTIGATOR
     INTERNAL_GATE -->|unresolvable| ABSTAIN
     INTERNAL_GATE -->|pass| ESCALATION_GATE
     ESCALATION_GATE -->|no| FINAL_DECISION
@@ -86,6 +96,8 @@ node with side effects.
 | `evidence_quality` | no | Decide whether any claim is possible | `EvidenceQualityReport` |
 | `photo_planner` | no | Convert "not enough" into a specific photo request | `FinalDecision[]` |
 | `candidate_generator` | primary | Propose rankings; admit only known, same-subject, card-matched support; retain evidence-backed no-card taxa as open-world | `CandidateSet[]`, `OpenWorldCandidate[]` |
+| `investigator` | primary | Only with an investigation on: sees the open differential and chooses which looks would tell the hypotheses apart, or stops | `InvestigationPlan` |
+| `evidence_probe` | primary | Only with an investigation on: makes the accepted looks without being told the hypotheses; code merges what they found into the evidence | `ProbeReport`, `LedgerEntry[]` |
 | `adaptive_gate` | no | Only with adaptive routing on: derive which reviewer models the round needs, and file the code-raised findings of the ones it will not call | `RoutingAssessment` |
 | `botanical_reviewer` | reviewer | Botany; card-declared contradictions | `ReviewResult` |
 | `confusion_reviewer` | reviewer | Look-alikes, colour dependence, region assumptions | `ReviewResult` |
@@ -122,7 +134,13 @@ candidate-specific support. The graph topology did not need a new node to enforc
 | --- | --- | --- |
 | `evidence_quality` | `quality.sufficient` | `candidate_generator` |
 | | otherwise | `photo_planner` |
-| `candidate_generator` | `open_world_discovery` and no subject has an admitted candidate | `final_decision` |
+| `candidate_generator` | `investigation` is not `off` and a round is due | `investigator` |
+| | otherwise | on to review |
+| `investigator` | it asked for a check that code accepted | `evidence_probe` |
+| | otherwise | on to review |
+| `evidence_probe` | a look changed the evidence, in `enabled` mode | `evidence_quality` |
+| | otherwise | on to review |
+| on to review | `open_world_discovery` and no subject has an admitted candidate | `final_decision` |
 | | otherwise | `attachment_authority_gate` |
 | `attachment_authority_gate` | `adaptive_routing` is `off` (the default) | the three reviewers |
 | | otherwise | `adaptive_gate` |
@@ -132,6 +150,8 @@ candidate-specific support. The graph topology did not need a new node to enforc
 | | `retry_required` and `retries < budget` | `correction_worker` |
 | | `retry_required` and budget spent | `abstain` |
 | | otherwise | `escalation_gate` |
+| `correction_worker` | `investigation` is `enabled` | `investigator` |
+| | otherwise | `evidence_extractor` |
 | `escalation_gate` | `escalation.required` | `arbiter` |
 | | otherwise | `final_decision` |
 
@@ -148,6 +168,14 @@ the graph is the one released. Both of its edges point forward, so it adds no lo
 that calls no reviewer model still passes through `review_synthesizer`: every reviewer's
 code-raised findings are adjudicated on every route. See
 [`docs/model-roles.md`](model-roles.md#adaptive-routing-experimental).
+
+An investigation is an experiment too and is off by default, in which case neither of its
+nodes runs and the graph is the one released. With it on, a round is due after candidate
+generation once in `shadow` mode, and in `enabled` mode until a round ends the investigation
+or `investigation_rounds` is used up. Evidence that a look changed goes back through the
+quality gate and the candidate generator, so a new reading passes every check a first
+reading passes. See
+[`docs/model-roles.md`](model-roles.md#adaptive-investigation-experimental).
 
 ## Parallelism
 
@@ -180,6 +208,12 @@ visible. The correction worker then:
 3. **clears** `candidate_sets`, `reviews`, `routing_assessment`, `synthesis` and `quality`,
    so the second pass cannot inherit the first pass's conclusions.
 
+With an investigation enabled the retry is a round of it instead. The corrections go to the
+investigator, which decides where to look, and the evidence and candidates stay: a new
+extraction replaces the packet, and what the first one had read and the second did not is
+gone. Only `reviews`, `routing_assessment` and `synthesis` are cleared. Evidence, quality and
+candidates are derived again as soon as a look changes the evidence.
+
 When the budget is spent the graph does one of: lower taxonomic resolution, request a
 targeted photograph, or abstain. It never loops. See
 [`docs/architecture.md`](architecture.md#termination) for the termination argument, and
@@ -200,7 +234,9 @@ raises `GraphExecutionError` rather than returning a degraded answer.
 unset limit changes nothing.
 
 A limit applies only to the stages a run may add: a correction retry (extraction, candidate
-generation and the three reviews again, five calls) and the arbiter (one call). The plan,
+generation and the three reviews again, five calls), the arbiter (one call) and, when it is
+on, a round of investigation (investigator, probe, candidate generation, and the three
+reviews that must still follow, six calls; a correction retry is then sized the same). The plan,
 the first extraction, candidate generation and the first review round always run, because
 without them there is nothing to answer from. A stage starts only while it fits under every
 configured limit, decided before it starts:
@@ -214,6 +250,9 @@ A stage that does not fit is left out, and the run answers from what it has:
 
 - A retry that was asked for and not run goes to `abstain`, as when the retry budget is
   spent. The abstention's recorded cause is `spend_limit_reached`, not `retry_budget_spent`.
+- A round of investigation that does not fit is not started, and the run goes on to review
+  with the evidence it has. In `shadow` mode a round is not started under any limit, because
+  what it used could leave out a later stage and so change the answer. The trace records it.
 - An arbiter call that was due and not made is recorded as an escalation with its reasons
   and `suppressed_by: [spend_limit_reached]`. This is the one suppressor that stands against
   a hard trigger, because it is an operator's ceiling and not a judgement that the call is
@@ -238,6 +277,8 @@ wall-clock time and fails the run with its partial trace.
 | Insufficient evidence | Quality gate diverts to photo planner |
 | Escalated | Adds arbiter and arbiter synthesis |
 | One retry | Correction worker repeats extraction through review synthesis |
+| Investigation, shadow | Adds `investigator` and, if it asked for a look, `evidence_probe`; nothing else changes |
+| Investigation, enabled | The same, then quality gate and candidate generator again after each round that changed the evidence |
 | Adaptive routing, shadow | Adds `adaptive_gate` before the reviewers; nothing else changes |
 | Adaptive routing, applied | `adaptive_gate`, then only the planned reviewers, or none |
 

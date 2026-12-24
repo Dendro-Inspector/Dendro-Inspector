@@ -600,6 +600,31 @@ def coverage_audit_command(
     typer.echo(coverage_report.render_text(reports))
 
 
+@app.command(name="loss-audit")
+def loss_audit_command(
+    paths: Annotated[
+        list[Path], typer.Argument(help="Stored case records (*.json) or directories.")
+    ],
+    json_output: Annotated[
+        Path | None, typer.Option("--json-out", help="Write the full report as JSON here.")
+    ] = None,
+) -> None:
+    """Count where stored runs lost a hypothesis or a piece of evidence. Uses no labels.
+
+    Offline and free: nothing is called and nothing is replayed. See
+    src/dendro_inspector/evaluation/loss_audit.py for what each loss means.
+    """
+    from dendro_inspector.evaluation import loss_audit
+
+    reports, skipped = loss_audit.audit_paths(paths, KnowledgeBase(load_config().knowledge))
+    if not reports:
+        typer.secho("no readable stored run found", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1)
+    if json_output is not None:
+        json_output.write_text(loss_audit.render_json(reports, skipped), encoding="utf-8")
+    typer.echo(loss_audit.render_text(reports, skipped))
+
+
 @app.command(name="heldout-check")
 def heldout_check_command(
     manifest: Annotated[Path, typer.Argument(help="The held-out set's manifest (YAML).")],

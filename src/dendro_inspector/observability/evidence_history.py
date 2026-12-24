@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from typing import Literal
 
 from pydantic import Field, model_validator
 
@@ -55,10 +56,16 @@ class EvidenceRevision(Contract):
     packet: named in the evidence, explained by an image outcome, missing, or never sent.
     ``None`` means it was not recorded (traces before schema version 6), so coverage is
     unknown rather than complete.
+
+    ``origin`` says how the packet came to be. ``investigation`` is the packet before it with
+    the results of one round of looks merged in by code: it has no raw packet of its own, its
+    looks are in the trace's ``investigations``, and the photographs are accounted for by the
+    extraction it started from.
     """
 
     schema_version: int = Field(default=1, ge=1, le=1)
     revision: int = Field(ge=1)
+    origin: Literal["extraction", "investigation"] = "extraction"
     retry_index: int = Field(default=0, ge=0)
     raw: GeneratedEvidencePacket | None = None
     effective: EvidencePacket
