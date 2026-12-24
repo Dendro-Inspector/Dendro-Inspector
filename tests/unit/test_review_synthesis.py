@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from typing import Any
 
 from dendro_inspector.graph.state import GraphState
 from dendro_inspector.nodes._support import mark_model_findings, merge_findings
@@ -82,7 +83,7 @@ def _rerank_evidence() -> EvidencePacket:
 
 
 def _finding(**changes) -> ReviewFinding:
-    base = {
+    base: dict[str, Any] = {
         "finding_id": "f1",
         "category": FindingCategory.COLOUR_OVERWEIGHTING,
         "severity": Severity.MAJOR,
@@ -94,7 +95,7 @@ def _finding(**changes) -> ReviewFinding:
 
 
 def _result(*findings: ReviewFinding, **changes) -> ReviewResult:
-    base = {
+    base: dict[str, Any] = {
         "reviewer": Reviewer.CONFUSION,
         "status": ReviewStatus.PASS_WITH_FINDINGS,
         "findings": findings,
