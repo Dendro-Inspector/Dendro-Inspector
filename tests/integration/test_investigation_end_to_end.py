@@ -646,6 +646,11 @@ class TestACorrection:
         assert _decision(result).status not in NAMED
 
 
+ASK_FOR_THE_CROWN_TOO = {
+    "checks": [_check("crown.shape", check_id="crown"), *ASK_FOR_THE_TRUNK["checks"]]
+}
+
+
 class TestItEnds:
     def test_after_the_configured_rounds_however_curious_the_model_is(self, run):
         features = ["crown.shape", "crown.density", "habit.form", "crown.colour", "habit.size"]
@@ -691,6 +696,73 @@ class TestItEnds:
         assert first.stop_reason is StopReason.UNUSABLE_RESPONSE
         assert second.rejected == ()
         assert second.ledger[0].effect is LedgerEffect.ADDED
+
+    def test_a_look_the_reply_left_out_may_be_asked_for_until_it_is_answered(self, run):
+        models = Models(
+            investigator=[ASK_FOR_THE_CROWN_TOO] * 3,
+            evidence_probe=[_read("round"), _read("fluted_muscular", check_id="c2-1")],
+        )
+        result = run(models, investigation_rounds=3)
+        first, second = _rounds(result)[:2]
+        assert [(entry.check_id, entry.effect) for entry in first.ledger] == [
+            ("c1-1", LedgerEffect.ADDED),
+            ("c1-2", LedgerEffect.NOT_RETURNED),
+        ]
+        assert '"effect": "not_returned"' in models.context("investigator", 1)
+        assert [(r.check_id, r.reason) for r in second.rejected] == [("crown", "already_asked")]
+        (made,) = second.ledger
+        assert (made.feature, made.effect) == ("trunk.form", LedgerEffect.ADDED)
+        assert [o.observation_id for o in result.state.evidence.observations] == [
+            "obs-1",
+            "obs-2",
+            "look-1-1",
+            "look-2-1",
+        ]
+        third = _rounds(result)[2]
+        assert [r.reason for r in third.rejected] == ["already_asked", "already_asked"]
+        assert len(models.of("evidence_probe")) == 2
+
+    @pytest.mark.parametrize(
+        ("value", "more"),
+        [
+            (None, {"outcome": "not_resolvable"}),
+            ("round", {"subject_match": "other"}),
+            ("round", {"subject_match": "unclear"}),
+        ],
+    )
+    def test_a_correction_may_ask_for_it_too_and_not_for_a_better_answer(self, run, value, more):
+        models = Models(
+            investigator=[ASK_FOR_THE_CROWN_TOO, ASK_FOR_THE_CROWN_TOO, STOP],
+            candidate_generator=[BEFORE, _ranked(("carpinus", ["obs-1", "look-2-1"]))],
+            evidence_probe=[_read(value, **more), _read("fluted_muscular", check_id="c2-1")],
+            confidence_reviewer=[REREAD, CONTENT],
+        )
+        result = run(models)
+        first, second = _rounds(result)[:2]
+        assert first.stop_reason is StopReason.NO_NEW_INFORMATION
+        assert second.trigger is InvestigationTrigger.REVIEW_CORRECTION
+        assert [(r.check_id, r.reason) for r in second.rejected] == [("crown", "already_asked")]
+        assert [(e.feature, e.effect) for e in second.ledger] == [
+            ("trunk.form", LedgerEffect.ADDED)
+        ]
+        assert _decision(result).selected_taxon == "carpinus"
+
+    def test_a_reply_with_an_id_nobody_asked_for_answers_nothing(self, run):
+        models = Models(
+            investigator=[ASK_FOR_THE_TRUNK, ASK_FOR_THE_TRUNK, STOP],
+            candidate_generator=[BEFORE, _ranked(("carpinus", ["obs-1", "look-2-1"]))],
+            evidence_probe=[
+                # The id of a look that is made only in the next round.
+                _read("massive", check_id="c2-1"),
+                _read("fluted_muscular", check_id="c2-1"),
+            ],
+            confidence_reviewer=[REREAD, CONTENT],
+        )
+        result = run(models)
+        first, second = _rounds(result)[:2]
+        assert [entry.effect for entry in first.ledger] == [LedgerEffect.NOT_RETURNED]
+        assert second.rejected == ()
+        assert [entry.value for entry in second.ledger] == ["fluted_muscular"]
 
     def test_only_as_many_looks_as_configured(self, run):
         checks = [_check(f, check_id=f"k{i}") for i, f in enumerate(["trunk.form", "crown.shape"])]

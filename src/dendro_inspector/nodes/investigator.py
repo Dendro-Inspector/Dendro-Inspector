@@ -260,12 +260,14 @@ async def run(state: GraphState, ctx: NodeContext) -> GraphState:
         plan.checks,
         evidence,
         image_ids=image_ids,
-        # Asked means looked at. A round whose reply was unusable answered nothing.
+        # Asked means answered, whatever the answer was. A reply that was unusable answered
+        # nothing, and one that left a check out did not answer that check.
         asked={
             question_key(check)
             for past in state.investigations
             if past.report is not None
             for check in past.accepted
+            if any(result.check_id == check.check_id for result in past.report.results)
         },
         limit=config.investigation_max_checks,
         names=names,

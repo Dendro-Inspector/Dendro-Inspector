@@ -279,7 +279,8 @@ CheckRejection = Literal[
     # that a disagreement counts as a disagreement and not as one more reading.
     "already_read",
     "recheck_mismatch",
-    # Asked before in this run. Asking until the answer changes is not a check.
+    # Answered before in this run, or listed twice. Asking until the answer changes is not a
+    # check.
     "already_asked",
     "over_limit",
 ]

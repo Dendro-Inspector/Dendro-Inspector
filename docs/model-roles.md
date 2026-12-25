@@ -445,8 +445,9 @@ question. It is `off` by default.
 2. The **investigator** sees that board and the photographs, and decides. It may take up an
    open question, ask something the board does not list, test the leader's own evidence,
    raise an alternative, or stop. There is no order or quota to satisfy.
-3. Code refuses a check that names an unknown subject or photograph, repeats a question, asks
-   again what was already read without saying it is a second look, or names a taxon.
+3. Code refuses a check that names an unknown subject or photograph, repeats a question that
+   was answered, asks again what was already read without saying it is a second look, or names
+   a taxon.
 4. The **probe** makes the looks. It is not told the hypotheses, the earlier readings, the
    caption or the user's words. It gets the photograph, a close-up cut from the original file
    when a region was given, another photograph of the same subject to compare, and every value
