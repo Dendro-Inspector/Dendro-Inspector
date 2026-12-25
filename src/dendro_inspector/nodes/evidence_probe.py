@@ -35,7 +35,7 @@ from dendro_inspector.providers.base import (
     ProviderError,
     request_structured,
 )
-from dendro_inspector.schemas.evidence import EvidencePacket
+from dendro_inspector.schemas.evidence import AttachmentStatus, EvidencePacket
 from dendro_inspector.schemas.investigation import (
     EvidenceCheck,
     FocusBox,
@@ -80,14 +80,19 @@ def _reference_photo(
 
     The one with the most readings of the subject. Asked of every check and not only of a
     photograph nobody tied to the subject: photographs of a neighbour filed under the main
-    tree are tied to it already, and are what the question is there to catch.
+    tree are tied to it already, and are what the question is there to catch. Not one that is
+    tied to it by the uploader's word alone: it shows a part in a hand, and no tree.
     """
     subject = next(s for s in evidence.subjects if s.subject_id == check.subject_id)
-    read = Counter(o.image_id for o in evidence.observations_for(check.subject_id) if o.image_id)
+    readings = evidence.observations_for(check.subject_id)
+    read = Counter(o.image_id for o in readings if o.image_id)
+    seen = {o.image_id for o in readings if o.attachment is not AttachmentStatus.USER_ATTESTED}
     others = [
         image_id
         for image_id in dict.fromkeys((*subject.image_ids, *read))
-        if image_id != check.image_id and image_id in image_ids
+        if image_id != check.image_id
+        and image_id in image_ids
+        and (image_id in seen or image_id not in read)
     ]
     return max(others, key=lambda image_id: read[image_id], default=None)
 

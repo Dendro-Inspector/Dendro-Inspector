@@ -706,6 +706,38 @@ class TestAPartTheUploaderVouchedFor:
         assert _rounds(result)[0].ledger[0].effect is LedgerEffect.OTHER_SUBJECT
         assert self._of_the_tree(result)[0] not in NAMED
 
+    @pytest.mark.parametrize("trunk_on", [("p1",), ("p1", "p3")])
+    def test_a_part_in_a_hand_is_not_what_the_tree_is_compared_with(self, run, told, trunk_on):
+        """Two looks at it, and it would have more readings than the tree's other photograph."""
+        packet = _trunk_and_a_loose_part()
+        packet["subjects"][0]["image_ids"] = list(trunk_on)
+        packet["observations"] += [
+            _seen(f"obs-{image}", "trunk.form", "fluted_muscular", image) for image in trunk_on[1:]
+        ]
+        at_the_part = [
+            _check("fruit.type", "p2", subject_id="in_the_hand"),
+            _check("fruit.husk", "p2", subject_id="in_the_hand", check_id="husk"),
+        ]
+        detached = {"subject_match": "unclear", "attachment": "confirmed_detached"}
+        read = [
+            *_read(FRUIT, **detached)["results"],
+            *_read("green", check_id="c1-2", **detached)["results"],
+        ]
+        models = Models(
+            evidence_extractor=packet,
+            candidate_generator=[BEFORE, AFTER, AFTER],
+            investigator=[{"checks": at_the_part}, {"checks": [_check("bark.colour", "p1")]}],
+            evidence_probe=[{"results": read}, _read("grey", check_id="c2-1")],
+        )
+        other = told.images[0].path.with_name("p3.jpg")
+        other.write_bytes(b"\xff\xd8\xffp3")
+        images = (*told.images, ImageRef(image_id="p3", path=other))
+        result = run(models, given=told.model_copy(update={"images": images}))
+        assert [entry.effect for entry in _rounds(result)[0].ledger] == [LedgerEffect.ADDED] * 2
+        # The photograph asked about, and then the one to compare it with, if there is one.
+        sent = [image.path.stem for image in models.of("evidence_probe")[1].images]
+        assert sent == list(trunk_on)
+
     def test_every_extraction_says_anew_what_their_word_came_to(self, run, told):
         models = Models(
             evidence_extractor=[
