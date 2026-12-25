@@ -10,6 +10,8 @@ from typer.testing import CliRunner
 
 from dendro_inspector.cli import app
 from dendro_inspector.evaluation.loss_audit import audit_paths, summarise
+from dendro_inspector.knowledge.differential import MAX_QUESTIONS_PER_SUBJECT
+from dendro_inspector.knowledge.evidence_hierarchy import family_of
 from dendro_inspector.observability.evidence_history import packet_digest
 from dendro_inspector.schemas.candidates import CandidateProposal
 from dendro_inspector.schemas.evidence import EvidencePacket
@@ -129,6 +131,30 @@ def test_a_question_counts_only_for_an_organ_somebody_saw(audit):
     seen = audit(_revision(1, _packet(SMOOTH, LEAF)))
     assert "tree:leaf.shape" not in unseen.open_on_a_visible_organ
     assert "tree:leaf.shape" in seen.open_on_a_visible_organ
+
+
+def test_every_open_feature_in_view_is_counted_however_many_there_are(audit, knowledge):
+    """The investigator's list is cut to fit a prompt. A count cut there would hide losses."""
+    taxa = knowledge.available_taxon_ids()
+    in_view = (
+        SMOOTH,
+        LEAF,
+        _seen("obs-3", "trunk.form", "not_resolvable", "p1"),
+        _seen("obs-4", "lenticels.shape", "not_resolvable", "p1"),
+        _seen("obs-5", "fruit.type", "not_resolvable", "p2", attachment="confirmed_attached"),
+    )
+    organs = {family_of(row["feature"]) for row in in_view}
+    telling = {
+        row.feature
+        for card in map(knowledge.taxon, taxa)
+        for row in (*card.strong_positive_features, *card.contradictions)
+        if family_of(row.feature) in organs
+    } - {SMOOTH["feature"], LEAF["feature"]}
+    assert len(telling) > MAX_QUESTIONS_PER_SUBJECT
+
+    report = audit(_revision(1, _packet(*in_view), taxa=taxa))
+    assert {f"tree:{feature}" for feature in telling} <= set(report.open_on_a_visible_organ)
+    assert telling <= set(summarise([report])["open_features_without_a_name"])
 
 
 def test_a_name_on_one_photograph_counts_only_where_there_were_more(audit):

@@ -39,8 +39,8 @@ from dendro_inspector.schemas.investigation import (
     ReadingConflict,
 )
 
-#: Open questions listed per subject. The investigator may ask about anything else; the list
-#: only has to fit in a prompt.
+#: Open questions listed per subject for the investigator, who may ask about anything else; the
+#: list only has to fit in a prompt. It is no limit on what is open: an audit counts them all.
 MAX_QUESTIONS_PER_SUBJECT = 10
 
 
@@ -109,7 +109,11 @@ def _view(
 
 
 def _open_questions(
-    subject_id: str, taxa: Sequence[str], evidence: EvidencePacket, knowledge: KnowledgeBase
+    subject_id: str,
+    taxa: Sequence[str],
+    evidence: EvidencePacket,
+    knowledge: KnowledgeBase,
+    limit: int | None,
 ) -> tuple[OpenQuestion, ...]:
     """Unread features by which these cards differ, the ones on a photographed organ first.
 
@@ -165,7 +169,7 @@ def _open_questions(
             question.feature,
         )
     )
-    return tuple(questions[:MAX_QUESTIONS_PER_SUBJECT])
+    return tuple(questions[:limit])
 
 
 def _pivotal(
@@ -254,11 +258,13 @@ def build_board(
     proposed: Sequence[CandidateSet] = (),
     admitted: Sequence[CandidateSet] = (),
     raised: Sequence[RaisedHypothesis] = (),
+    question_limit: int | None = MAX_QUESTIONS_PER_SUBJECT,
 ) -> DifferentialBoard:
     """State what is open for every subject. Pure; the same inputs give the same board.
 
     Hypotheses are scoped by subject, like everything else that touches evidence: one tree's
-    candidates never become questions about another.
+    candidates never become questions about another. ``question_limit`` keeps the first
+    questions of each subject, and ``None`` keeps them all.
     """
     hypotheses: list[HypothesisView] = []
     questions: list[OpenQuestion] = []
@@ -272,7 +278,9 @@ def build_board(
             for taxon, status in standing.items()
         ]
         hypotheses.extend(views)
-        questions.extend(_open_questions(subject_id, tuple(standing), evidence, knowledge))
+        questions.extend(
+            _open_questions(subject_id, tuple(standing), evidence, knowledge, question_limit)
+        )
         pivotal.extend(_pivotal(subject_id, views, evidence))
         conflicts.extend(_conflicts(subject_id, evidence, knowledge))
     seen = {observation.image_id for observation in evidence.observations}

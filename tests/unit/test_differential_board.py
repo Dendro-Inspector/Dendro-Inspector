@@ -55,7 +55,9 @@ def _ranked(subject_id, *taxa):
     )
 
 
-def _board(knowledge, observations, *, proposed=(), admitted=(), raised=(), subjects=("tree",)):
+def _board(
+    knowledge, observations, *, proposed=(), admitted=(), raised=(), subjects=("tree",), **more
+):
     packet = EvidencePacket(
         subjects=tuple(Subject(subject_id=s) for s in subjects), observations=observations
     )
@@ -66,6 +68,7 @@ def _board(knowledge, observations, *, proposed=(), admitted=(), raised=(), subj
         proposed=proposed,
         admitted=admitted,
         raised=raised,
+        **more,
     )
 
 
@@ -136,6 +139,13 @@ class TestQuestions:
         everything = _ranked("tree", *knowledge.available_taxon_ids())
         board = _board(knowledge, (SMOOTH,), admitted=(everything,))
         assert len(board.questions) == MAX_QUESTIONS_PER_SUBJECT
+
+    def test_the_bound_only_shortens_the_list(self, knowledge):
+        admitted = (_ranked("tree", *knowledge.available_taxon_ids()),)
+        listed = _board(knowledge, (SMOOTH, LEAF), admitted=admitted).questions
+        every = _board(knowledge, (SMOOTH, LEAF), admitted=admitted, question_limit=None).questions
+        assert len(every) > MAX_QUESTIONS_PER_SUBJECT
+        assert listed == every[:MAX_QUESTIONS_PER_SUBJECT]
 
     def test_no_hypothesis_leaves_nothing_to_ask(self, knowledge):
         assert _board(knowledge, ()).questions == ()

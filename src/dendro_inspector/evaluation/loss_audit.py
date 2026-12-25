@@ -118,6 +118,7 @@ def audit_record(record: StoredRecord, knowledge: KnowledgeBase) -> LossReport:
         image_ids=submitted or (),
         proposed=proposed,
         admitted=tuple(validate_candidate_set(row, packet, knowledge) for row in proposed),
+        question_limit=None,
     )
     taxon_of = {
         str(row["subject_id"]): row.get("selected_taxon")
