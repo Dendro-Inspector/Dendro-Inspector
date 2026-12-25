@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from itertools import product
+
 import pytest
 
 from dendro_inspector.knowledge.evidence_hierarchy import (
@@ -9,12 +11,14 @@ from dendro_inspector.knowledge.evidence_hierarchy import (
     observation_trust,
     positive_observations_for,
     requires_attachment,
+    resolve_evidence_observations,
 )
 from dendro_inspector.knowledge.evidence_ledger import admit_checks, merge_results, question_key
 from dendro_inspector.knowledge.taxon_cards import match_card
 from dendro_inspector.schemas.evidence import (
     AttachmentStatus,
     EvidencePacket,
+    Inference,
     Observation,
     ObservationSource,
     Reliability,
@@ -34,6 +38,9 @@ from dendro_inspector.schemas.taxon import Provenance, ValueRefinement, ValueVoc
 VOCABULARY = ValueVocabulary(
     refinements=(
         ValueRefinement(feature="leaf.type", value="compound_pinnate", broader="compound"),
+        ValueRefinement(feature="bark.texture", value="smooth_grey_cracked", broader="smooth_grey"),
+        ValueRefinement(feature="wood.colour_zones", value="two_distinct", broader="two"),
+        ValueRefinement(feature="rays.visibility", value="prominent_broad", broader="prominent"),
     ),
     provenance=Provenance.model_validate({"source": "test", "source_type": "inferred"}),
 )
@@ -199,6 +206,57 @@ class TestASecondLook:
         assert entry.effect is LedgerEffect.REFINED
         assert [o.value for o in after.observations] == ["compound", "compound_pinnate"]
 
+    @pytest.mark.parametrize(
+        "doubt",
+        [
+            {"reliability": Reliability.LOW},
+            {"visibility": Visibility.PARTIAL, "reliability": Reliability.MEDIUM},
+            # Disarmed by a look that disputed it.
+            {"visibility": Visibility.OBSCURED, "reliability": Reliability.LOW},
+        ],
+    )
+    def test_a_narrower_value_does_not_repair_a_doubted_reading(self, doubt):
+        attached = {"attachment": AttachmentStatus.CONFIRMED_ATTACHED}
+        before = _packet(_seen(feature="leaf.type", value="compound", **attached, **doubt))
+        after, entry = _merge(
+            before,
+            _check("leaf.type", rechecks="obs-1"),
+            _result("compound_pinnate", attachment="confirmed_attached"),
+        )
+        # What the look said stays in the record.
+        assert (entry.effect, entry.value) == (LedgerEffect.CONFIRMED, "compound_pinnate")
+        assert after == before
+
+    def test_a_narrower_value_does_not_repair_the_surface_it_was_read_on(self):
+        rough = {"wood_surface": WoodSurface.ROUGH_END_GRAIN}
+        before = _packet(_seen(feature="rays.visibility", value="prominent", **rough))
+        after, entry = _merge(
+            before,
+            _check("rays.visibility", rechecks="obs-1"),
+            _result("prominent_broad", wood_surface="prepared_end_grain"),
+        )
+        assert entry.effect is LedgerEffect.CONFIRMED
+        assert after == before
+
+    @pytest.mark.parametrize(
+        ("owned", "seen"),
+        [
+            (AttachmentStatus.UNKNOWN, "confirmed_attached"),
+            (AttachmentStatus.CONFIRMED_DETACHED, "confirmed_attached"),
+            (AttachmentStatus.CONFIRMED_DETACHED, "unknown"),
+        ],
+    )
+    def test_a_narrower_value_is_no_more_this_trees_than_the_general_one(self, owned, seen):
+        before = _packet(_seen(feature="leaf.type", value="compound", attachment=owned))
+        after, entry = _merge(
+            before,
+            _check("leaf.type", rechecks="obs-1"),
+            _result("compound_pinnate", attachment=seen),
+        )
+        assert entry.effect is LedgerEffect.REFINED
+        assert after.observations[-1].attachment is owned
+        assert positive_observations_for(after, "tree") == ()
+
     def test_silence_does_not_deny_a_reading(self):
         before = _packet(_seen())
         after, entry = _merge(
@@ -264,6 +322,82 @@ class TestASecondLook:
         outcome = _outcome(before, _check(rechecks="obs-1"), _result("coarse_furrowed"))
         assert outcome.entries[0].effect is LedgerEffect.CONTESTED
         assert (outcome.entries[0].still_objects, outcome.objections) == (False, ())
+
+
+@pytest.mark.parametrize(
+    ("feature", "general", "narrower"),
+    [
+        ("bark.texture", "smooth_grey", "smooth_grey_cracked"),
+        ("leaf.type", "compound", "compound_pinnate"),
+        # Off prepared end grain the first of these is capped and the second only context.
+        ("wood.colour_zones", "two", "two_distinct"),
+        ("rays.visibility", "prominent", "prominent_broad"),
+    ],
+)
+def test_no_second_look_is_trusted_above_the_reading_it_repeats(feature, general, narrower):
+    """However well the look saw it, and whatever was in doubt the first time."""
+    parts = tuple(AttachmentStatus) if requires_attachment(feature) else (None,)
+    cuts = tuple(WoodSurface) if requires_wood_surface(feature) else (None,)
+    ways = tuple(product(Visibility, Reliability, parts, cuts))
+    looks = [
+        _result(value, visibility=seen, reliability=sure, attachment=part, wood_surface=cut)
+        for value in (general, narrower)
+        for seen, sure, part, cut in ways
+    ]
+    check = _check(feature, rechecks="obs-1")
+    refined = 0
+    for seen, sure, part, cut in ways:
+        earlier = _seen(
+            feature=feature,
+            value=general,
+            visibility=seen,
+            reliability=sure,
+            attachment=part,
+            wood_surface=cut,
+        )
+        before = _packet(earlier)
+        for look in looks:
+            after, entry = _merge(before, check, look)
+            best = max(observation_trust(reading) for reading in after.observations)
+            assert best <= observation_trust(earlier), (earlier, look, entry.effect)
+            refined += entry.effect is LedgerEffect.REFINED
+    assert refined
+
+
+class TestALookWhereNothingCouldBeRead:
+    """`not_visible` is not a reading: there is nothing to repeat, dispute or take away."""
+
+    @pytest.mark.parametrize("nothing", ["not_visible", "not_resolvable", "too_many_not_countable"])
+    @pytest.mark.parametrize(
+        ("feature", "attachment"), [("trunk.form", None), ("leaf.shape", "confirmed_attached")]
+    )
+    @pytest.mark.parametrize(
+        ("reply", "effect"),
+        [
+            ({}, LedgerEffect.ADDED),
+            ({"value": None, "outcome": "not_resolvable"}, LedgerEffect.NOT_RESOLVED),
+            ({"subject_match": "other"}, LedgerEffect.OTHER_SUBJECT),
+            ({"subject_match": "unclear"}, LedgerEffect.SUBJECT_UNCLEAR),
+        ],
+    )
+    def test_is_a_first_look_also_when_it_names_the_attempt(
+        self, nothing, feature, attachment, reply, effect
+    ):
+        before = _packet(_seen(feature=feature, value=nothing, attachment=attachment))
+        result = _result(**{"value": "triangular", "attachment": attachment, **reply})
+        first = _outcome(before, _check(feature), result)
+        named = _outcome(before, _check(feature, rechecks="obs-1"), result)
+        (entry,) = named.entries
+        assert (entry.effect, entry.still_objects) == (effect, False)
+        assert (named.evidence, named.objections) == (first.evidence, first.objections)
+        # The record still says which attempt was tried again, and what it had come to.
+        assert (entry.rechecked_id, entry.earlier_value) == ("obs-1", nothing)
+
+    def test_what_it_reads_counts(self):
+        before = _packet(_seen(feature="trunk.form", value="not_visible"))
+        after, _ = _merge(before, _check("trunk.form", rechecks="obs-1"), _result("massive"))
+        assert after.observations[:-1] == before.observations
+        assert observation_trust(after.observations[-1]) is EvidenceTrust.FULL_POSITIVE
 
 
 def test_every_card_is_ruled_out_after_a_disputed_look_exactly_as_before_it(knowledge):
@@ -421,6 +555,29 @@ class TestWhichChecksAreMade:
         assert len(accepted) == 1
         assert rejected == ()
 
+    def test_a_failed_reading_is_tried_again_once_whether_or_not_it_is_named(self):
+        plain = _check("trunk.form")
+        named = _check("trunk.form", rechecks="obs-2", check_id="c2")
+        for first, again in ((plain, named), (named, plain)):
+            accepted, (rejected,) = self._admit(first, again)
+            assert accepted == (first,)
+            assert rejected.reason == "already_asked"
+            _, (rejected,) = self._admit(again, asked={question_key(first)})
+            assert rejected.reason == "already_asked"
+
+    def test_naming_a_failed_reading_does_not_hide_the_one_beside_it(self):
+        packet = _packet(_seen(), _seen("obs-2", value="not_visible", region="upper trunk"))
+        accepted, (rejected,) = admit_checks(
+            (_check(rechecks="obs-2"),), packet, image_ids={"p1"}, asked=(), limit=8
+        )
+        assert accepted == ()
+        assert rejected.reason == "already_read"
+
+    def test_two_readings_of_one_feature_may_each_be_tested(self):
+        packet = _packet(_seen(), _seen("obs-2", value="coarse_furrowed", region="base"))
+        checks = (_check(rechecks="obs-1"), _check(rechecks="obs-2", check_id="c2"))
+        assert admit_checks(checks, packet, image_ids={"p1"}, asked=(), limit=8) == (checks, ())
+
     def test_the_same_question_is_asked_once(self):
         first = _check("bark.texture", rechecks="obs-1")
         again = _check("bark.texture", rechecks="obs-1", check_id="c2")
@@ -442,3 +599,15 @@ def test_an_id_already_in_use_is_not_taken_over():
     after, entry = _merge(before, _check("trunk.form"), _result("massive"))
     assert entry.observation_id != "look-1-1"
     assert len(after.observations) == 2
+
+
+def test_an_id_an_inference_uses_is_not_taken_over():
+    """Both are cited by id, and an id that two things share cites neither."""
+    inference = Inference(inference_id="look-1-1", claim="young_tree", derived_from=("obs-1",))
+    before = _packet(_seen(), inferences=(inference,))
+    after, entry = _merge(before, _check("trunk.form"), _result("massive"))
+    cited = [
+        resolve_evidence_observations(after, evidence_id, "tree")
+        for evidence_id in ("look-1-1", entry.observation_id)
+    ]
+    assert [[o.value for o in sources] for sources in cited] == [["smooth_grey"], ["massive"]]

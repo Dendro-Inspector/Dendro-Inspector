@@ -7,7 +7,9 @@ no reading is removed. (A feature listed as absent leaves that list once it has 
 
 The rules are asymmetric on purpose, because the second look is at the same photograph:
 
-* agreement adds nothing. One photograph read twice is one piece of evidence;
+* agreement adds nothing. One photograph read twice is one piece of evidence. A declared
+  narrower value is added beside the general one only while it counts for no more than that
+  one does, because a doubt about the first look is not settled by the second;
 * disagreement disarms both readings. They stay in the packet as ``obscured``, which the
   trust boundary already treats as "seen, and unable to support a taxon", so neither can
   name one. A contradiction stays visible as a contradiction;
@@ -15,6 +17,8 @@ The rules are asymmetric on purpose, because the second look is at the same phot
   out still rules it out after a look disputed it or placed it on another tree. Whoever asks
   for the look knows the hypotheses, and must not be able to clear one by having the evidence
   against it read again;
+* only a reading can be read again. Where the photograph gave none there is nothing to repeat,
+  dispute or take away, and a look is a first look even if the check names that attempt;
 * ownership can only be lowered. A second look that does not see the leaf attached is a
   reason to doubt it; one that does is the same kind of claim as the first. Where the
   uploader has said whose part a photograph shows, no look takes that away: they were there,
@@ -89,18 +93,16 @@ def _rejection(
     if names_a_taxon(check.feature, names):
         return "names_a_taxon"
     there = {
-        observation.observation_id
+        observation.observation_id: observation.value
         for observation in evidence.observations_for(check.subject_id)
         if observation.feature == check.feature and observation.image_id == check.image_id
     }
     if check.rechecks is not None and check.rechecks not in there:
         return "recheck_mismatch"
-    if question_key(check) in asked:
+    if _question(question_key(check), evidence) in asked:
         return "already_asked"
-    if check.rechecks is None and any(
-        observation.observation_id in there and is_positive_reading(observation.value)
-        for observation in evidence.observations
-    ):
+    readings = {row for row, value in there.items() if is_positive_reading(value)}
+    if readings and check.rechecks not in readings:
         return "already_read"
     return None
 
@@ -108,6 +110,16 @@ def _rejection(
 def question_key(check: EvidenceCheck) -> QuestionKey:
     """What makes two checks the same question, whatever they are called."""
     return (check.subject_id, check.image_id, check.feature, check.rechecks)
+
+
+def _question(key: QuestionKey, evidence: EvidencePacket) -> QuestionKey:
+    """The question in ``key``. Naming a failed reading asks the same as naming none."""
+    subject_id, image_id, feature, rechecks = key
+    read = any(
+        observation.observation_id == rechecks and is_positive_reading(observation.value)
+        for observation in evidence.observations
+    )
+    return (subject_id, image_id, feature, rechecks if read else None)
 
 
 def admit_checks(
@@ -127,7 +139,7 @@ def admit_checks(
     """
     accepted: list[EvidenceCheck] = []
     rejected: list[RejectedCheck] = []
-    known = set(asked)
+    known = {_question(key, evidence) for key in asked}
     for check in checks:
         reason = _rejection(check, evidence, image_ids, known, names)
         if reason is None and len(accepted) >= limit:
@@ -135,7 +147,7 @@ def admit_checks(
         if reason is not None:
             rejected.append(RejectedCheck(check_id=check.check_id, reason=reason))
             continue
-        known.add(question_key(check))
+        known.add(_question(question_key(check), evidence))
         accepted.append(check)
     return tuple(accepted), tuple(rejected)
 
@@ -245,15 +257,19 @@ def _recheck(
         if any(vocabulary.compatible(earlier.feature, fresh.value, other) for other in elsewhere):
             return LedgerEffect.NOT_RESOLVED, earlier, None
         return LedgerEffect.CONTESTED, _disarmed(earlier), _disarmed(fresh)
-    if earlier.attachment is not None and fresh.attachment is not None and not attested:
-        lowered = _weaker(earlier.attachment, fresh.attachment)
-        if lowered is not earlier.attachment:
+    if earlier.attachment is not None and fresh.attachment is not None:
+        weaker = _weaker(earlier.attachment, fresh.attachment)
+        if weaker is not earlier.attachment and not attested:
             return (
                 LedgerEffect.OWNERSHIP_LOWERED,
-                earlier.model_copy(update={"attachment": lowered}),
+                earlier.model_copy(update={"attachment": weaker}),
                 None,
             )
-    if _narrower(vocabulary, earlier.feature, fresh.value, earlier.value):
+        fresh = fresh.model_copy(update={"attachment": weaker})
+    # Trusted above the general reading, a narrower one would raise it under another name.
+    if _narrower(vocabulary, earlier.feature, fresh.value, earlier.value) and (
+        observation_trust(fresh) <= observation_trust(earlier)
+    ):
         return LedgerEffect.REFINED, earlier, fresh
     return LedgerEffect.CONFIRMED, earlier, None
 
@@ -285,11 +301,15 @@ def merge_results(
         for observation in evidence.observations
         if observation.attachment is AttachmentStatus.USER_ATTESTED
     }
+    # Observations and inferences are cited by the same kind of id.
+    taken = {*observations, *(inference.inference_id for inference in evidence.inferences)}
     added: list[Observation] = []
     objections: list[Observation] = []
     entries: list[LedgerEntry] = []
     for index, check in enumerate(checks, start=1):
-        earlier = observations.get(check.rechecks) if check.rechecks is not None else None
+        named = observations.get(check.rechecks) if check.rechecks is not None else None
+        # A failed reading is nothing to read again: a look that names one is a first look.
+        earlier = named if named is not None and is_positive_reading(named.value) else None
         result = results.get(check.check_id)
         new: Observation | None = None
         if result is None:
@@ -305,7 +325,7 @@ def merge_results(
                 requires_attachment(check.feature) and (check.subject_id, check.image_id) in vouched
             )
             fresh = _observation(
-                check, result, _free_id(round_index, index, observations), vouched=attested
+                check, result, _free_id(round_index, index, taken), vouched=attested
             )
             if earlier is not None:
                 effect, observations[earlier.observation_id], new = _recheck(
@@ -348,8 +368,8 @@ def merge_results(
                 image_id=check.image_id,
                 effect=effect,
                 observation_id=new.observation_id if new is not None else None,
-                rechecked_id=earlier.observation_id if earlier is not None else None,
-                earlier_value=earlier.value if earlier is not None else None,
+                rechecked_id=named.observation_id if named is not None else None,
+                earlier_value=named.value if named is not None else None,
                 value=result.value if result is not None else None,
                 still_objects=objects,
             )

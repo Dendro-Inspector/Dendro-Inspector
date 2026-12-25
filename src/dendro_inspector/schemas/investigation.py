@@ -275,8 +275,8 @@ CheckRejection = Literal[
     "context_only_feature",
     # The feature path itself names a taxon, so the question would give its answer away.
     "names_a_taxon",
-    # The feature was already read there. A second look has to say it is one (`rechecks`), so
-    # that a disagreement counts as a disagreement and not as one more reading.
+    # The feature was already read there. A second look has to name that reading (`rechecks`),
+    # so that a disagreement counts as a disagreement and not as one more reading.
     "already_read",
     "recheck_mismatch",
     # Answered before in this run, or listed twice. Asking until the answer changes is not a
@@ -295,12 +295,14 @@ class LedgerEffect(StrEnum):
     """What one look did to the evidence."""
 
     ADDED = "added"
-    """A feature nobody had read there. One new observation."""
+    """A feature nobody had read there, though somebody may have tried. One new observation."""
     CONFIRMED = "confirmed"
     """The second look agrees. Nothing is added: the same photograph agreeing with itself is
-    not a second piece of evidence."""
+    not a second piece of evidence. A narrower value that would count for more than the reading
+    it narrows is no more than agreement either."""
     REFINED = "refined"
-    """The second look read a declared narrower value of the same thing. Added beside it."""
+    """The second look read a declared narrower value of the same thing. Added beside it, with
+    no better attachment and no more trust than that reading has."""
     CONTESTED = "contested"
     """The two looks disagree. Both stay in the packet and neither supports anything."""
     OWNERSHIP_LOWERED = "ownership_lowered"
