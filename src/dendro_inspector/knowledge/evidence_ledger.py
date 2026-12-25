@@ -9,7 +9,8 @@ The rules are asymmetric on purpose, because the second look is at the same phot
 
 * agreement adds nothing. One photograph read twice is one piece of evidence. A declared
   narrower value is added beside the general one only while it counts for no more than that
-  one does, because a doubt about the first look is not settled by the second;
+  one does, because a doubt about the first look is not settled by the second, and only where
+  it contradicts no other reading of that photograph;
 * disagreement disarms both readings. They stay in the packet as ``obscured``, which the
   trust boundary already treats as "seen, and unable to support a taxon", so neither can
   name one. A contradiction stays visible as a contradiction;
@@ -331,9 +332,12 @@ def _recheck(
             )
         weaker = _weaker(earlier.attachment, fresh.attachment)
         fresh = fresh.model_copy(update={"attachment": weaker})
-    # Trusted above the general reading, a narrower one would raise it under another name.
-    if _narrower(vocabulary, earlier.feature, fresh.value, earlier.value) and (
-        observation_trust(fresh) <= observation_trust(earlier)
+    # Trusted above the general reading, a narrower one would raise it under another name. And
+    # beside a reading that contradicts it, it would answer an objection of that photograph.
+    if (
+        _narrower(vocabulary, earlier.feature, fresh.value, earlier.value)
+        and observation_trust(fresh) <= observation_trust(earlier)
+        and all(vocabulary.compatible(earlier.feature, fresh.value, other) for other in elsewhere)
     ):
         return LedgerEffect.REFINED, earlier, fresh
     return LedgerEffect.CONFIRMED, earlier, None

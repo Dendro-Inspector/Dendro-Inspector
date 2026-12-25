@@ -240,6 +240,20 @@ class TestASecondLook:
         assert entry.effect is LedgerEffect.CONFIRMED
         assert after == before
 
+    def test_a_narrower_value_does_not_answer_the_reading_beside_it(self):
+        """One path read twice is agreement for a card, and one look would then clear a tree."""
+        attached = {"feature": "leaf.type", "attachment": AttachmentStatus.CONFIRMED_ATTACHED}
+        before = _packet(
+            _seen(value="compound", **attached), _seen("obs-2", value="simple", **attached)
+        )
+        after, entry = _merge(
+            before,
+            _check("leaf.type", rechecks="obs-1"),
+            _result("compound_pinnate", attachment="confirmed_attached"),
+        )
+        assert (entry.effect, entry.value) == (LedgerEffect.CONFIRMED, "compound_pinnate")
+        assert after == before
+
     @pytest.mark.parametrize(
         ("owned", "seen"),
         [
