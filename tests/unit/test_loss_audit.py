@@ -167,6 +167,70 @@ def test_a_name_on_one_photograph_counts_only_where_there_were_more(audit):
     assert audit(twice, taxon="fagus").named_from_one_photograph == ()
 
 
+SILVER, SYCAMORE = "acer_saccharinum", "acer_pseudoplatanus"
+#: One distinguishing reading each for the two maples and for their genus card, and a shared one.
+CUT = ("leaf.dissection", "deeply_dissected_narrow_lobes")
+FIVE_LOBED = ("leaf.shape", "broad_palmate_five_lobed")
+LOBED = ("leaf.shape", "palmate_lobed")
+OPPOSITE = ("leaf.arrangement", "opposite")
+
+
+def _maple(*readings, proposed):
+    """A run on ``(photograph, reading)`` leaves. Every candidate cites the first of them."""
+    leaves = (
+        _seen(f"obs-{index}", feature, value, photograph, attachment="confirmed_attached")
+        for index, (photograph, (feature, value)) in enumerate(readings, start=1)
+    )
+    return _revision(1, _packet(*leaves), taxa=proposed)
+
+
+@pytest.mark.parametrize("name", [SILVER, "acer", "sapindaceae"])
+def test_a_broader_name_rests_on_the_photographs_of_its_species_card(audit, name):
+    one = _maple(("p1", CUT), ("p2", OPPOSITE), proposed=(SILVER,))
+    two = _maple(("p1", CUT), ("p2", CUT), proposed=(SILVER,))
+    assert audit(one, taxon=name).named_from_one_photograph == ("tree",)
+    assert audit(two, taxon=name).named_from_one_photograph == ()
+
+
+def test_admitted_cards_behind_one_name_count_their_photographs_together(audit):
+    both = (SILVER, SYCAMORE)
+    apart = _maple(("p1", OPPOSITE), ("p1", CUT), ("p2", FIVE_LOBED), proposed=both)
+    beside = _maple(("p1", OPPOSITE), ("p1", CUT), ("p1", FIVE_LOBED), proposed=both)
+    assert audit(apart, taxon="acer").proposed_and_refused == ()
+    assert audit(apart, taxon="acer").named_from_one_photograph == ()
+    assert audit(beside, taxon="acer").named_from_one_photograph == ("tree",)
+
+
+def test_a_card_nobody_proposed_neither_hides_the_count_nor_makes_one(audit):
+    species = audit(_maple(("p1", CUT), ("p2", FIVE_LOBED), proposed=(SILVER,)), taxon="acer")
+    assert f"tree:{SYCAMORE}" in species.opened_and_not_proposed
+    assert species.named_from_one_photograph == ("tree",)
+    genus = audit(_maple(("p1", CUT), ("p2", CUT), ("p1", LOBED), proposed=(SILVER,)), taxon="acer")
+    assert "tree:acer" in genus.opened_and_not_proposed
+    assert genus.named_from_one_photograph == ()
+
+
+def test_a_name_a_review_brought_in_rests_on_its_own_card(audit):
+    # Nobody proposed the genus. The proposed species shows nothing of its own, or is refused.
+    silent = _maple(("p1", OPPOSITE), ("p2", LOBED), proposed=(SILVER,))
+    refused = _maple(
+        ("p1", CUT), ("p1", FIVE_LOBED), ("p2", FIVE_LOBED), ("p2", LOBED), proposed=(SYCAMORE,)
+    )
+    for history in (silent, refused):
+        report = audit(history, taxon="acer")
+        assert "tree:acer" in report.opened_and_not_proposed
+        assert report.named_from_one_photograph == ("tree",)
+
+
+def test_a_card_refused_today_carries_a_name_only_when_no_other_can(audit):
+    leaves = (("p1", CUT), ("p2", FIVE_LOBED), ("p2", OPPOSITE))
+    beside = audit(_maple(*leaves, proposed=(SILVER, SYCAMORE)), taxon="acer")
+    alone = audit(_maple(*leaves, proposed=(SYCAMORE,)), taxon="acer")
+    for report in (beside, alone):
+        assert report.proposed_and_refused == (f"tree:{SYCAMORE}",)
+        assert report.named_from_one_photograph == ("tree",)
+
+
 def test_readings_that_cannot_describe_one_tree_are_counted(audit):
     rough = _seen("obs-3", "bark.texture", "coarse_furrowed", "p2")
     report = audit(_revision(1, _packet(SMOOTH, rough)))

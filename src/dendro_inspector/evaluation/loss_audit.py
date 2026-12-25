@@ -44,7 +44,7 @@ from dendro_inspector.knowledge.loader import KnowledgeBase
 from dendro_inspector.observability.evidence_history import EvidenceRevision
 from dendro_inspector.schemas.candidates import CandidateSet
 from dendro_inspector.schemas.evidence import EvidencePacket, is_positive_reading
-from dendro_inspector.schemas.investigation import HypothesisStatus
+from dendro_inspector.schemas.investigation import HypothesisStatus, HypothesisView
 
 
 @dataclass(frozen=True, slots=True)
@@ -106,6 +106,32 @@ def _lost_in_corrections(
     return tuple(readings), tuple(photographs)
 
 
+def _hypotheses_behind(
+    name: str | None, hypotheses: Iterable[HypothesisView], knowledge: KnowledgeBase
+) -> list[HypothesisView]:
+    """The hypotheses that carried one subject's name, of those with a distinguishing reading.
+
+    A verdict is often broader than the card that led to it, so a card stands behind every name
+    it declares: its own, its genus and its family. The admitted ones count together, for what
+    tells a species tells its genus. With none of them, the run went by the name's own card,
+    which a review can bring in, or by a proposal that today's cards refuse. Any other card is
+    left out: the generator did not propose it.
+    """
+    telling = []
+    for view in hypotheses:
+        if not view.distinguishing_evidence_ids:
+            continue
+        card = knowledge.taxon(view.taxon)
+        identities = (card.native_identity, *card.broader_identities)
+        if any(identity.taxon_id == name for identity in identities):
+            telling.append(view)
+    return (
+        [view for view in telling if view.status is HypothesisStatus.ADMITTED]
+        or [view for view in telling if view.taxon == name]
+        or [view for view in telling if view.status is HypothesisStatus.NOT_ADMITTED]
+    )
+
+
 def audit_record(record: StoredRecord, knowledge: KnowledgeBase) -> LossReport:
     history = evidence_history_from_trace(record.trace)
     packet = packet_from_trace(record.trace)
@@ -128,10 +154,15 @@ def audit_record(record: StoredRecord, knowledge: KnowledgeBase) -> LossReport:
     image_of = {row.observation_id: row.image_id for row in packet.observations}
     several = len(submitted if submitted is not None else set(image_of.values()) - {None}) > 1
     from_one = []
-    for view in board.hypotheses:
-        images = {image_of.get(item) for item in view.distinguishing_evidence_ids}
-        if several and taxon_of.get(view.subject_id) == view.taxon and len(images) == 1:
-            from_one.append(view.subject_id)
+    for subject, taxon in taxon_of.items():
+        views = [view for view in board.hypotheses if view.subject_id == subject]
+        images = {
+            image_of.get(item)
+            for view in _hypotheses_behind(taxon, views, knowledge)
+            for item in view.distinguishing_evidence_ids
+        }
+        if several and len(images - {None}) == 1:
+            from_one.append(subject)
 
     def hypotheses(status: HypothesisStatus) -> tuple[str, ...]:
         return tuple(f"{v.subject_id}:{v.taxon}" for v in board.hypotheses if v.status is status)
