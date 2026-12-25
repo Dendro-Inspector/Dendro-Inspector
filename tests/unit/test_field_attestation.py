@@ -6,6 +6,7 @@ picked up beneath it that the extractor recorded as a separate detached part.
 
 from __future__ import annotations
 
+import asyncio
 import importlib.util
 import sys
 from pathlib import Path
@@ -20,6 +21,7 @@ from dendro_inspector.cli import _part_attestations
 from dendro_inspector.evaluation.trace_replay import (
     StoredRecord,
     _case_input,
+    replay,
     replay_gaps,
 )
 from dendro_inspector.knowledge.evidence_hierarchy import EvidenceTrust, observation_trust
@@ -368,6 +370,26 @@ class TestTheTrace:
         assert statement.part_image_ids == ("img-2",)
         assert statement.tree_image_ids == ("img-1",)
         assert not any(gap.startswith("field_attestation:") for gap in replay_gaps(trace))
+
+    def test_a_replay_does_not_apply_it_again_to_what_an_investigation_merged(
+        self, config, repo_root
+    ):
+        """The looks came after it. A second time, it would credit what the run did not."""
+        read, outcomes = apply_part_attestations(_case(_statement(parts=("img-3",))), _packet())
+        assert outcomes[0].status is AttestationStatus.NOTHING_CREDITED
+        look = _obs("look-1-1", "leaf.shape", "oval_entire_wavy_margin", TREE, image_id="img-3")
+        merged = read.model_copy(update={"observations": (*read.observations, look)})
+        recorder = TraceRecorder("investigated")
+        recorder.record_evidence(read, attestations=outcomes)
+        recorder.record_evidence(merged, origin="investigation")
+        trace = recorder.build().model_dump(mode="json")
+
+        record = StoredRecord("investigated", "inline", trace, (), False)
+        state = asyncio.run(replay(record, config=config, root=repo_root))
+
+        assert {o.observation_id: o.attachment for o in state.evidence.observations} == {
+            o.observation_id: o.attachment for o in merged.observations
+        }
 
     def test_a_credit_from_the_earlier_rule_is_reported_as_a_replay_gap(self):
         # Written before statements existed: credited on the field-context flag alone.

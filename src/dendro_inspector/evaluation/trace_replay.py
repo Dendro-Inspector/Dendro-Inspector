@@ -56,6 +56,11 @@ What a trace does not carry is reconstructed conservatively and reported by
   makes the route unavailable. ``neutral`` mode starts from the evidence the investigation
   left and answers for the investigator with "nothing to check". A run recorded without an
   investigation cannot be replayed with one: nobody made the looks.
+* Evidence an investigation left has no raw packet, so ``neutral`` mode hands the final
+  ledger back as the extraction and does not apply the uploader's statements to it again. An
+  extraction cannot carry what only code sets: a lowered reading that still rules a tree out,
+  or a part credited on the uploader's word. Evidence that holds either is unavailable in
+  ``neutral`` mode and replays in ``recorded`` mode.
 * A reviewer whose model a review plan did not call (``model_called: false``) left no
   response. A replay that reaches it with evidence history reports the route as unavailable
   rather than scripting a pass. The other direction is allowed: a replay run with adaptive
@@ -701,6 +706,33 @@ def _credited_without_statement(
     )
 
 
+def _merged_by_investigation(history: Sequence[EvidenceRevision]) -> bool:
+    """Whether code merged looks into the final evidence, so that no extraction returned it."""
+    return bool(history) and history[-1].origin == "investigation"
+
+
+def _lost_to_a_neutral_replay(
+    trace: Mapping[str, Any], history: Sequence[EvidenceRevision]
+) -> tuple[str, ...]:
+    """What the final evidence holds that a scripted extraction cannot carry.
+
+    Without the objections a replay could name a tree the run had ruled out. Without the
+    credited part it could lose a name the run had earned.
+    """
+    lost = []
+    if objections_from_trace(trace):
+        lost.append("objections: neutral replay cannot carry what a lowered reading rules out")
+    # A raw packet is credited again from the recorded statements. Merged evidence has none.
+    if _merged_by_investigation(history) and any(
+        observation.attachment is AttachmentStatus.USER_ATTESTED
+        for observation in history[-1].effective.observations
+    ):
+        lost.append(
+            "field_attestation: neutral replay cannot carry a part credited on the uploader's word"
+        )
+    return tuple(lost)
+
+
 def _recorded_attestations(history: Sequence[EvidenceRevision]) -> tuple[PartAttestation, ...]:
     """The uploader's statements, rebuilt from the outcomes the run recorded.
 
@@ -743,8 +775,7 @@ def replay_gaps(trace: Mapping[str, Any], reviews: ReviewReplay = "neutral") -> 
     if reviews != "recorded":
         if len(history) > 1:
             gaps.append("evidence_history: neutral replay uses only the final extraction")
-        if objections_from_trace(trace):
-            gaps.append("objections: neutral replay forgets what a disputed reading had ruled out")
+        gaps.extend(_lost_to_a_neutral_replay(trace, history))
         return tuple(gaps)
     if legacy:
         gaps.append(f"review_rounds: {MISSING_FROM_LEGACY_TRACE}")
@@ -792,6 +823,10 @@ def fixture_from_trace(
     """A fake-provider scenario that replays this trace; see the module docstring."""
     packet = _packet_payload(trace)
     history = evidence_history_from_trace(trace)
+    if reviews != "recorded" and (lost := _lost_to_a_neutral_replay(trace, history)):
+        raise ReplayUnavailableError(
+            "; ".join((*lost, "replay with the recorded reviews and settings"))
+        )
     if history:
         raw = history[-1].raw
         if raw is not None:
@@ -843,7 +878,7 @@ def replay_fidelity(record: StoredRecord) -> tuple[str, ...]:
     return tuple(mismatches)
 
 
-def _case_input(record: StoredRecord) -> CaseInput:
+def _case_input(record: StoredRecord, reviews: ReviewReplay = "neutral") -> CaseInput:
     context = record.trace.get("evidence_context") or {}
     referenced = {
         str(row["image_id"]) for row in record.trace["evidence_observations"] if row.get("image_id")
@@ -876,6 +911,10 @@ def _case_input(record: StoredRecord) -> CaseInput:
     for attestation in attestations:
         referenced.update(attestation.part_image_ids)
         referenced.update(attestation.tree_image_ids)
+    if reviews != "recorded" and _merged_by_investigation(history):
+        # The looks were merged after the statements had been applied. Applied again, a
+        # statement would credit a look the run did not.
+        attestations = ()
     images = sorted(referenced) or ["img-1"]
     return CaseInput(
         case_id="trace-replay",
@@ -902,8 +941,8 @@ async def replay(
     its own settings has already put its overrides in ``config``.
 
     Raises :class:`ReplayUnavailableError` for legacy traces without recorded reviews,
-    incomplete history, a trace without the settings it was asked to replay under, or a
-    graph route that cannot consume the recorded responses.
+    incomplete history, evidence a neutral replay cannot carry, a trace without the settings
+    it was asked to replay under, or a graph route that cannot consume the recorded responses.
     """
     from dendro_inspector.runner import run_case
 
@@ -921,7 +960,7 @@ async def replay(
             }
         )
         try:
-            result = await run_case(_case_input(record), config=replay_config, root=root)
+            result = await run_case(_case_input(record, reviews), config=replay_config, root=root)
         except UnscriptedCallError as exc:
             if "response_sequences" not in fixture:
                 raise

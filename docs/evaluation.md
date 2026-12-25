@@ -161,7 +161,8 @@ to another retry or an unconsumed recorded response produces `replay_unavailable
 a substituted reviewer answer or partial verdict. Each such record carries
 `replay_unavailable_reason`, the text report prints it, and the summary counts the reasons
 in `replay_unavailable_reasons`. Use neutral mode to compare final
-evidence admission independently of the original review route. Older traces without
+evidence admission independently of the original review route; it refuses some
+[investigated runs](#replay-of-an-investigated-run). Older traces without
 evidence history retain the limited reconstruction behavior described below.
 
 ### Replay under the settings a run recorded
@@ -660,6 +661,12 @@ reports are checked and merged again by today's code, so a change to those rules
 offline. A neutral replay starts from the evidence the investigation left and makes no look.
 Traces recorded with it off cannot show what an investigation would have found. Nobody made
 the looks, and no replay can invent them.
+
+A neutral replay hands that evidence back as an extraction, and does not apply the uploader's
+statements to it a second time. An extraction cannot carry a lowered reading that still rules
+a tree out, or a part credited on the uploader's word. A record whose evidence holds either is
+reported `replay_unavailable` in neutral mode: scored, it could name a tree the run had ruled
+out, or lose a name the run had earned.
 
 ## Count what stored runs lost
 

@@ -17,6 +17,7 @@ from typing import Any
 import pytest
 
 from dendro_inspector.config import AppConfig, InvestigationMode, ProviderConfig, Role
+from dendro_inspector.evaluation.coverage_report import build_reports
 from dendro_inspector.evaluation.trace_replay import (
     ReplayUnavailableError,
     StoredRecord,
@@ -38,7 +39,7 @@ from dendro_inspector.providers.registry import ProviderRegistry
 from dendro_inspector.runner import CaseRunResult, build_context
 from dendro_inspector.schemas.decisions import DecisionStatus
 from dendro_inspector.schemas.evidence import EvidencePacket
-from dendro_inspector.schemas.input import CaseInput, ImageRef
+from dendro_inspector.schemas.input import CaseInput, ImageRef, PartAttestation
 from dendro_inspector.schemas.investigation import (
     InvestigationTrigger,
     LedgerEffect,
@@ -974,10 +975,10 @@ class TestReplay:
         )
         assert state.decisions == live.state.decisions
 
-    def test_a_stored_trace_remembers_what_a_disputed_reading_ruled_out(
-        self, run, config, repo_root, knowledge
-    ):
-        live = run(
+    @pytest.fixture
+    def disputed(self, run):
+        """A trusted acorn rules beech out, and a look disputes it. Nothing is named."""
+        return run(
             Models(
                 evidence_extractor=_with_a_reading_against_beech("fruit.type", "acorn"),
                 candidate_generator=_ranked(("fagus", ["obs-1"])),
@@ -985,14 +986,18 @@ class TestReplay:
                 evidence_probe=_read("winged_samara"),
             )
         )
-        record = self._record(live)
-        (proposed,) = live.state.proposed_candidate_sets
+
+    def test_a_stored_trace_remembers_what_a_disputed_reading_ruled_out(
+        self, disputed, config, repo_root, knowledge
+    ):
+        record = self._record(disputed)
+        (proposed,) = disputed.state.proposed_candidate_sets
         packet = packet_from_trace(record.trace)
         assert not validate_candidate_set(proposed, packet, knowledge).candidates
         state = asyncio.run(
             replay(record, config=config, root=repo_root, reviews="recorded", settings="recorded")
         )
-        assert state.decisions == live.state.decisions
+        assert state.decisions == disputed.state.decisions
         assert any(gap.startswith("objections:") for gap in replay_gaps(record.trace))
 
     @pytest.mark.parametrize("settings", ["configured", "recorded"])
@@ -1006,3 +1011,66 @@ class TestReplay:
             o.value for o in live.state.evidence.observations
         }
         assert state.decisions[0].selected_taxon == "carpinus"
+
+    @pytest.fixture
+    def vouched(self, run, case):
+        """Beech is named by a picked leaf the uploader vouched for. A look adds to it."""
+        leaf = _seen(
+            "obs-2",
+            "leaf.shape",
+            "oval_entire_wavy_margin",
+            "p2",
+            subject_id="picked_leaf",
+            attachment="confirmed_detached",
+        )
+        subjects = [
+            {"subject_id": "standing_tree", "kind": "standing_tree", "image_ids": ["p1"]},
+            {"subject_id": "picked_leaf", "kind": "detached_part", "image_ids": ["p2"]},
+        ]
+        statement = PartAttestation(
+            attestation_id="attest-1", part_image_ids=("p2",), tree_image_ids=("p1",)
+        )
+        return run(
+            Models(
+                evidence_extractor=_packet(
+                    _seen("obs-1", "trunk.form", "straight_cylindrical"), leaf, subjects=subjects
+                ),
+                candidate_generator=_ranked(("fagus", ["obs-1", "obs-2"])),
+                investigator=[{"checks": [_check("crown.density")]}, STOP],
+                evidence_probe=_read("dense"),
+            ),
+            given=case.model_copy(update={"part_attestations": (statement,)}),
+        )
+
+    @pytest.mark.parametrize(
+        ("scene", "named", "lost"),
+        [("disputed", None, "objections"), ("vouched", "fagus", "field_attestation")],
+    )
+    def test_evidence_only_code_could_set_is_replayed_as_recorded_or_not_at_all(
+        self, request, config, repo_root, scene, named, lost
+    ):
+        """Handed back as an extraction it would name a ruled-out tree, or lose the vouched leaf."""
+        live = request.getfixturevalue(scene)
+        assert _decision(live).selected_taxon == named
+        record = self._record(live)
+        for settings in ("configured", "recorded"):
+            with pytest.raises(ReplayUnavailableError, match=rf"^{lost}: .*recorded reviews"):
+                asyncio.run(replay(record, config=config, root=repo_root, settings=settings))
+        assert any(gap.startswith(f"{lost}: ") for gap in replay_gaps(record.trace))
+        state = asyncio.run(
+            replay(record, config=config, root=repo_root, reviews="recorded", settings="recorded")
+        )
+        assert state.evidence == live.state.evidence
+        assert state.decisions == live.state.decisions
+
+    def test_the_audit_reports_the_refusal_and_scores_nothing(
+        self, disputed, tmp_path, config, repo_root, knowledge
+    ):
+        stored = tmp_path / "disputed.json"
+        stored.write_text(json.dumps({"result": {"trace": self._record(disputed).trace}}))
+        (report,) = asyncio.run(
+            build_reports([stored], knowledge, config=config, root=repo_root, with_replay=True)
+        )
+        assert report.replay_unavailable
+        assert (report.replay_unavailable_reason or "").startswith("objections: ")
+        assert report.replayed == ()
