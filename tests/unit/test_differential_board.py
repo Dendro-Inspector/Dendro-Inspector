@@ -224,10 +224,21 @@ class TestNamesThatWouldGiveTheAnswerAway:
 
     def test_a_common_name_used_as_an_id_costs_a_hint_and_no_look(self, knowledge):
         """The first word of a model's id counts as a genus, so `black_walnut` makes "black" one."""
-        names = taxon_names(knowledge, knowledge.declared_names())
+        ids = (*knowledge.declared_names(), "nut_pine", "needle_juniper", "ring_cupped_oak")
+        names = taxon_names(knowledge, ids)
         assert names_a_taxon("black furrows at chest height", names)
+        assert names_a_taxon("under the nut pine", names)
         cards = knowledge.taxa(knowledge.available_taxon_ids())
         assert [f for f in card_value_vocabulary(cards) if names_a_taxon(f, names)] == []
+
+    def test_the_word_tree_alone_names_none(self, knowledge):
+        names = taxon_names(knowledge, ("tree_of_heaven",))
+        assert not names_a_taxon("base of the tree, left side", names)
+        assert names_a_taxon("beside the tree of heaven", names)
+
+    def test_every_genus_with_a_card_counts_on_its_own(self, knowledge):
+        genera = {taxon_id.split("_")[0] for taxon_id in knowledge.available_taxon_ids()}
+        assert genera <= taxon_names(knowledge)
 
     @pytest.mark.parametrize(
         "text",

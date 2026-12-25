@@ -12,6 +12,7 @@ import re
 from collections.abc import Iterable
 
 from dendro_inspector.knowledge.loader import KnowledgeBase
+from dendro_inspector.knowledge.taxon_cards import card_value_vocabulary
 from dendro_inspector.schemas.investigation import InvestigationRecord
 
 _WORD = re.compile(r"[a-z0-9]+")
@@ -27,13 +28,20 @@ def taxon_names(knowledge: KnowledgeBase, others: Iterable[str] = ()) -> frozens
     The genus of a scientific id counts on its own. The first word of a common name does
     not: "black" and "silver" describe bark far more often than they name a tree. A model
     may use a common name as an id (``black_walnut``), which cannot be told from a scientific
-    one, so its first word counts as well. That can cost a hint. It costs no look a card could
-    use: no feature path of the cards holds the first word of a common name they declare.
+    one, so its first word counts as well. That can cost a hint and never a look a card could
+    use: "tree" and the words of the cards' own feature paths (``tree_of_heaven``,
+    ``nut_pine``) name nothing on their own.
     """
+    cards = knowledge.taxa(knowledge.available_taxon_ids())
+    ordinary = f"tree {' '.join(card_value_vocabulary(cards))}"
     ids = {*knowledge.available_taxon_ids(), *others}
     names = {*ids, *knowledge.declared_names()}
-    names.update(taxon_id.split("_", 1)[0] for taxon_id in ids)
-    for card in knowledge.taxa(knowledge.available_taxon_ids()):
+    names.update(
+        first
+        for first in {taxon_id.split("_", 1)[0] for taxon_id in ids}
+        if not names_a_taxon(ordinary, frozenset({first}))
+    )
+    for card in cards:
         names.update((*re.split(r"[()]", card.display_name), *card.aliases))
     return frozenset(phrase for name in names if len(phrase := _phrase(name)) > 2)
 
