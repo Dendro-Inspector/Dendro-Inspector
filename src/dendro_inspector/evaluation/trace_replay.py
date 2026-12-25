@@ -53,11 +53,12 @@ What a trace does not carry is reconstructed conservatively and reported by
 * An investigation (trace schema 7) replays from its recorded plans and readings in
   ``recorded`` mode: code checks, merges and re-ranks them again, so a change to the
   evidence ledger can be measured. A round whose response was unusable was not recorded and
-  makes the route unavailable. So does a round in which today's code accepts other checks
-  than the run did, because a reading is filed under the number of its check and answers no
-  other question. ``neutral`` mode starts from the evidence the investigation
-  left and answers for the investigator with "nothing to check". A run recorded without an
-  investigation cannot be replayed with one: nobody made the looks.
+  makes the route unavailable, except in shadow mode, where no round follows it and no answer
+  depends on it. So does a round in which today's code accepts other checks than the run did,
+  because a reading is filed under the number of its check and answers no other question.
+  ``neutral`` mode starts from the evidence the investigation left and answers for the
+  investigator with "nothing to check". A run recorded without an investigation cannot be
+  replayed with one: nobody made the looks.
 * Evidence an investigation left has no raw packet, so ``neutral`` mode hands the final
   ledger back as the extraction and does not apply the uploader's statements to it again. An
   extraction cannot carry what only code sets: a lowered reading that still rules a tree out,
@@ -641,8 +642,9 @@ def _response_sequences(
             )
 
     for record in investigations_from_trace(trace):
-        if record.stop_reason in _RESPONSE_LOST:
-            # Left out, the next round's response would be read as this one's.
+        if record.applied and record.stop_reason in _RESPONSE_LOST:
+            # Left out, the next round's response would be read as this one's. No round follows
+            # one that was only recorded: there the replay loses the call again.
             raise ReplayUnavailableError(
                 f"investigation: round {record.round_index} ended in {record.stop_reason} "
                 "and its response was not recorded"

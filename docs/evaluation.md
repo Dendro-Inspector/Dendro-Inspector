@@ -660,7 +660,8 @@ enabled replays under `--settings recorded --reviews recorded`: the recorded pla
 reports are checked and merged again by today's code, so a change to the merging rules shows
 up offline. A recorded reading answers one check, so a record in which today's code accepts
 other checks than the run did is reported `replay_unavailable`. So is one in which a call of
-the investigation failed, in `shadow` too, because its response was not recorded.
+the investigation failed, because its response was not recorded. A failed `shadow` call does
+not prevent a replay: no round follows it, and the answer does not depend on it.
 A neutral replay starts from the evidence the investigation left and makes no look.
 Traces recorded with it off cannot show what an investigation would have found. Nobody made
 the looks, and no replay can invent them.

@@ -1217,11 +1217,19 @@ class TestReplay:
             self._as_recorded(record, config, repo_root)
         assert any(reason in gap for gap in replay_gaps(record.trace, "recorded"))
 
-    def test_a_shadow_round_that_failed_is_reported_and_not_replayed(self, run, config, repo_root):
+    @pytest.mark.parametrize("lost", ["investigator", "evidence_probe"])
+    def test_a_shadow_round_that_failed_does_not_cost_the_replay(
+        self, run, config, repo_root, lost
+    ):
+        """No round follows it and the answer never depended on it."""
         down = ProviderUnavailableError("connection refused")
-        live = run(Models(investigator=down), InvestigationMode.SHADOW)
-        with pytest.raises(ReplayUnavailableError, match="round 1 ended in provider_failed"):
-            self._as_recorded(self._record(live), config, repo_root)
+        scripted = {"investigator": ASK_FOR_THE_TRUNK, lost: down}
+        live = run(Models(**scripted), InvestigationMode.SHADOW)
+        assert _rounds(live)[0].stop_reason is StopReason.PROVIDER_FAILED
+        record = self._record(live)
+        again = self._as_recorded(record, config, repo_root)
+        assert (again.decisions, again.evidence) == (live.state.decisions, live.state.evidence)
+        assert not any("investigation" in gap for gap in replay_gaps(record.trace, "recorded"))
 
     @pytest.mark.parametrize(
         ("refused_then", "readings", "refused_now"),
