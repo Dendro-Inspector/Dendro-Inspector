@@ -209,6 +209,10 @@ class TestNamesThatWouldGiveTheAnswerAway:
     def test_are_caught(self, knowledge, text):
         assert names_a_taxon(text, taxon_names(knowledge, ("zelkova_serrata",)))
 
+    @pytest.mark.parametrize("taxon", ["zelkova_serrata", "zelkova-serrata"])
+    def test_the_genus_is_caught_however_the_id_joins_its_words(self, knowledge, taxon):
+        assert names_a_taxon("leaf of Zelkova", taxon_names(knowledge, (taxon,)))
+
     def test_every_name_on_a_card_is_caught_in_the_singular_and_in_the_plural(self, knowledge):
         def plural(name):
             if name.endswith("y"):

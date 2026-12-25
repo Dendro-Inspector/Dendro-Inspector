@@ -38,7 +38,7 @@ def taxon_names(knowledge: KnowledgeBase, others: Iterable[str] = ()) -> frozens
     names = {*ids, *knowledge.declared_names()}
     names.update(
         first
-        for first in {taxon_id.split("_", 1)[0] for taxon_id in ids}
+        for first in {re.split(r"[_-]", taxon_id)[0] for taxon_id in ids}
         if not names_a_taxon(ordinary, frozenset({first}))
     )
     for card in cards:
