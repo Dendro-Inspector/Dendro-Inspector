@@ -6,6 +6,7 @@ import pytest
 
 from dendro_inspector.knowledge.blinding import names_a_taxon, taxon_names
 from dendro_inspector.knowledge.differential import MAX_QUESTIONS_PER_SUBJECT, build_board
+from dendro_inspector.knowledge.taxon_cards import card_value_vocabulary
 from dendro_inspector.schemas.candidates import Candidate, CandidateSet, SupportStrength
 from dendro_inspector.schemas.evidence import (
     AttachmentStatus,
@@ -197,13 +198,36 @@ class TestNamesThatWouldGiveTheAnswerAway:
             "typical Fagus trunk",
             "between the oaks",
             "beeches on the left",
+            "under the mulberries",
+            "row of wild cherries",
             "horse chestnut leaf",
+            "beside a stone fruit tree",
             "leaf of Zelkova",
             "стовбур бука",
         ],
     )
     def test_are_caught(self, knowledge, text):
         assert names_a_taxon(text, taxon_names(knowledge, ("zelkova_serrata",)))
+
+    def test_every_name_on_a_card_is_caught_in_the_singular_and_in_the_plural(self, knowledge):
+        def plural(name):
+            if name.endswith("y"):
+                return f"{name.removesuffix('y')}ies"
+            return f"{name}es" if name.endswith(("s", "x", "z", "ch", "sh")) else f"{name}s"
+
+        names = taxon_names(knowledge)
+        said = [wording for name in names for wording in (name, plural(name))]
+        assert "wild cherries" in said
+        assert [w for w in said if not names_a_taxon(f"left of the {w} by the gate", names)] == []
+        # By the whole name, and not only by a shorter one inside it.
+        assert names_a_taxon("row of wild cherries", frozenset({"wild cherry"}))
+
+    def test_a_common_name_used_as_an_id_costs_a_hint_and_no_look(self, knowledge):
+        """The first word of a model's id counts as a genus, so `black_walnut` makes "black" one."""
+        names = taxon_names(knowledge, knowledge.declared_names())
+        assert names_a_taxon("black furrows at chest height", names)
+        cards = knowledge.taxa(knowledge.available_taxon_ids())
+        assert [f for f in card_value_vocabulary(cards) if names_a_taxon(f, names)] == []
 
     @pytest.mark.parametrize(
         "text",
@@ -213,6 +237,7 @@ class TestNamesThatWouldGiveTheAnswerAway:
             "black furrows at chest height",
             "silver-grey zone near the top",
             "twig at the upper right edge",
+            "two cavities above a series of plates",
         ],
     )
     def test_plain_places_are_not(self, knowledge, text):

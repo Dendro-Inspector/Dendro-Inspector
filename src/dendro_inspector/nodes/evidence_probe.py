@@ -24,7 +24,7 @@ from dataclasses import replace
 from dendro_inspector.config import InvestigationMode, Role
 from dendro_inspector.graph.executor import NodeContext
 from dendro_inspector.graph.state import GraphState
-from dendro_inspector.knowledge.blinding import names_a_taxon, taxon_names
+from dendro_inspector.knowledge.blinding import names_a_taxon, names_to_withhold
 from dendro_inspector.knowledge.evidence_ledger import merge_results
 from dendro_inspector.knowledge.taxon_cards import card_value_vocabulary
 from dendro_inspector.nodes._support import case_image_inputs, locale_of
@@ -188,7 +188,7 @@ async def run(state: GraphState, ctx: NodeContext) -> GraphState:
         msg = "evidence probe reached without checks to make"
         raise RuntimeError(msg)
 
-    names = taxon_names(ctx.knowledge, (view.taxon for view in record.board.hypotheses))
+    names = names_to_withhold(ctx.knowledge, state.investigations)
     images, questions, close_ups = _probe_input(
         record.accepted, evidence, case_image_inputs(state, ctx), names
     )

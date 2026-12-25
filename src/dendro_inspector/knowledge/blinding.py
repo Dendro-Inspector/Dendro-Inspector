@@ -12,6 +12,7 @@ import re
 from collections.abc import Iterable
 
 from dendro_inspector.knowledge.loader import KnowledgeBase
+from dendro_inspector.schemas.investigation import InvestigationRecord
 
 _WORD = re.compile(r"[a-z0-9]+")
 
@@ -24,7 +25,10 @@ def taxon_names(knowledge: KnowledgeBase, others: Iterable[str] = ()) -> frozens
     """Every name the cards declare, and ``others`` (ids a model used), as plain words.
 
     The genus of a scientific id counts on its own. The first word of a common name does
-    not: "black" and "silver" describe bark far more often than they name a tree.
+    not: "black" and "silver" describe bark far more often than they name a tree. A model
+    may use a common name as an id (``black_walnut``), which cannot be told from a scientific
+    one, so its first word counts as well. That can cost a hint. It costs no look a card could
+    use: no feature path of the cards holds the first word of a common name they declare.
     """
     ids = {*knowledge.available_taxon_ids(), *others}
     names = {*ids, *knowledge.declared_names()}
@@ -32,6 +36,28 @@ def taxon_names(knowledge: KnowledgeBase, others: Iterable[str] = ()) -> frozens
     for card in knowledge.taxa(knowledge.available_taxon_ids()):
         names.update((*re.split(r"[()]", card.display_name), *card.aliases))
     return frozenset(phrase for name in names if len(phrase := _phrase(name)) > 2)
+
+
+def names_to_withhold(
+    knowledge: KnowledgeBase, rounds: Iterable[InvestigationRecord]
+) -> frozenset[str]:
+    """Every name the probe must not hear in this run. Both nodes check against this one set.
+
+    Besides the cards' names: every hypothesis a board held, and every taxon a plan named, as
+    an alternative it raised or as what a check bears on, whether or not that check was made.
+    The plan that words a check can be the first place its taxon appears, so ``rounds`` has
+    to include the present one with its plan.
+
+    A taxon without a card is known only by the id a model used for it. Its common name, "elm"
+    for ``ulmus_minor``, is not caught.
+    """
+    used: set[str] = set()
+    for record in rounds:
+        used.update(view.taxon for view in record.board.hypotheses)
+        if record.plan is not None:
+            used.update(hypothesis.taxon for hypothesis in record.plan.hypotheses)
+            used.update(taxon for check in record.plan.checks for taxon in check.bears_on)
+    return taxon_names(knowledge, used)
 
 
 def names_a_taxon(text: str, names: frozenset[str]) -> bool:
@@ -43,5 +69,12 @@ def names_a_taxon(text: str, names: frozenset[str]) -> bool:
     if not text.isascii():
         return True
     words = _phrase(text).split()
-    forms = (words, [w.removesuffix("s") for w in words], [w.removesuffix("es") for w in words])
+    forms = (
+        words,
+        [w.removesuffix("s") for w in words],
+        [w.removesuffix("es") for w in words],
+        [re.sub(r"ies$", "y", w) for w in words],
+    )
+    # A card may declare a group ("stone fruit trees"), and one of the group says as much.
+    names |= {name.removesuffix("s") for name in names}
     return any(f" {name} " in f" {' '.join(form)} " for form in forms for name in names)

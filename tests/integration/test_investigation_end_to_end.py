@@ -356,23 +356,47 @@ class TestALookThatDoesNot:
         assert _decision(result) == _decision(run(Models(), InvestigationMode.OFF))
 
 
+#: A tree no card covers, so only the models of this run can have brought up its name.
+ZELKOVA = {
+    "subject_id": "standing_tree",
+    "taxon": "zelkova_serrata",
+    "reason": "Smooth bark with orange flakes.",
+}
+
+#: How they do: the plan that words the check raises it, or says the check bears on it, or the
+#: candidates had it before.
+however_it_came_up = pytest.mark.parametrize(
+    "named",
+    [
+        {"raised": (ZELKOVA,)},
+        {"raised": (), "bears_on": ["zelkova_serrata"]},
+        {"raised": (), "proposed": _ranked(("carpinus", ["obs-1"]), ("zelkova_serrata", []))},
+    ],
+    ids=["raised", "bears_on", "proposed"],
+)
+
+
 class TestTheProbeIsNotToldWhatIsHopedFor:
-    def _asked(self, run, **check) -> Models:
+    def _asked(
+        self,
+        run,
+        *,
+        raised=(ZELKOVA,),
+        proposed=BEFORE,
+        packet=PACKET,
+        feature="trunk.form",
+        **check,
+    ) -> Models:
         models = Models(
+            evidence_extractor=packet,
             investigator=[
                 {
-                    "hypotheses": [
-                        {
-                            "subject_id": "standing_tree",
-                            "taxon": "zelkova_serrata",
-                            "reason": "Smooth bark with orange flakes.",
-                        }
-                    ],
-                    "checks": [_check("trunk.form", **{"bears_on": ["carpinus"], **check})],
+                    "hypotheses": list(raised),
+                    "checks": [_check(feature, **{"bears_on": ["carpinus"], **check})],
                 },
                 STOP,
             ],
-            candidate_generator=[BEFORE, AFTER],
+            candidate_generator=[proposed, AFTER],
             evidence_probe=_read("fluted_muscular"),
         )
         self.result = run(models)
@@ -391,6 +415,57 @@ class TestTheProbeIsNotToldWhatIsHopedFor:
         models = self._asked(run, region="by the gate, under the hornbeam")
         assert "by the gate" not in models.context("evidence_probe")
         assert _rounds(self.result)[0].region_withheld == ("c1-1",)
+
+    @however_it_came_up
+    def test_so_is_wording_that_names_one_without_a_card(self, run, named):
+        models = self._asked(run, region="by the gate, under the zelkova", **named)
+        context = models.context("evidence_probe")
+        assert "by the gate" not in context
+        assert "zelkova" not in context.casefold()
+        assert _rounds(self.result)[0].region_withheld == ("c1-1",)
+
+    @however_it_came_up
+    def test_so_is_the_place_an_earlier_reading_gave(self, run, named):
+        packet = _packet({**BARK, "region": "trunk of the zelkova"}, LEAF)
+        models = self._asked(run, packet=packet, feature="bark.texture", rechecks="obs-1", **named)
+        assert "zelkova" not in models.context("evidence_probe").casefold()
+        assert _rounds(self.result)[0].region_withheld == ("c1-1",)
+
+    @however_it_came_up
+    def test_a_feature_that_names_it_is_not_asked_about(self, run, named):
+        models = self._asked(run, feature="bark.zelkova_like", **named)
+        assert models.of("evidence_probe") == []
+        assert _rounds(self.result)[0].rejected[0].reason == "names_a_taxon"
+
+    @however_it_came_up
+    @pytest.mark.parametrize(
+        ("description", "told"),
+        [("The zelkova by the gate.", False), ("The tree by the gate.", True)],
+    )
+    def test_a_subject_is_described_without_it(self, run, named, description, told):
+        # Descriptions are sent only to tell several subjects apart.
+        tree = {"subject_id": "standing_tree", "kind": "standing_tree", "image_ids": ["p1", "p2"]}
+        other = {"subject_id": "neighbour", "kind": "standing_tree", "image_ids": ["p2"]}
+        packet = _packet(BARK, LEAF, subjects=[{**tree, "description": description}, other])
+        context = self._asked(run, packet=packet, **named).context("evidence_probe")
+        assert (description in context) is told
+        assert "zelkova" not in context.casefold()
+
+    def test_a_name_from_an_earlier_round_stays_withheld(self, run):
+        # Said of a check that was refused, by a plan that raised nothing.
+        refused = _check("bark.texture", check_id="again", bears_on=["zelkova_serrata"])
+        models = Models(
+            investigator=[
+                {"checks": [_check("trunk.form"), refused]},
+                {"checks": [_check("crown.shape", region="by the gate, under the zelkova")]},
+            ],
+            candidate_generator=[BEFORE, AFTER, AFTER],
+            evidence_probe=[_read("fluted_muscular"), _read("round", check_id="c2-1")],
+        )
+        first, second = _rounds(run(models))
+        assert first.rejected[0].reason == "already_read"
+        assert "by the gate" not in models.context("evidence_probe", 1)
+        assert second.region_withheld == ("c2-1",)
 
     def test_it_sees_every_known_value_and_not_the_suitable_ones(self, run, knowledge):
         context = self._asked(run).context("evidence_probe")

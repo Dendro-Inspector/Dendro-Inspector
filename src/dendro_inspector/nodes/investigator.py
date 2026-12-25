@@ -22,7 +22,7 @@ from dendro_inspector.config import InvestigationMode, Role
 from dendro_inspector.graph.budget import Stage, affords
 from dendro_inspector.graph.executor import NodeContext
 from dendro_inspector.graph.state import GraphState
-from dendro_inspector.knowledge.blinding import names_a_taxon, taxon_names
+from dendro_inspector.knowledge.blinding import names_a_taxon, names_to_withhold
 from dendro_inspector.knowledge.differential import build_board
 from dendro_inspector.knowledge.evidence_ledger import admit_checks, question_key
 from dendro_inspector.knowledge.taxon_cards import card_value_vocabulary
@@ -255,7 +255,8 @@ async def run(state: GraphState, ctx: NodeContext) -> GraphState:
         ended = call_failed(error, ctx, node=NODE, case_id=state.case.case_id)
         return finish(record.model_copy(update={"stop_reason": ended}))
 
-    names = taxon_names(ctx.knowledge, (view.taxon for view in board.hypotheses))
+    record = record.model_copy(update={"plan": plan})
+    names = names_to_withhold(ctx.knowledge, (*state.investigations, record))
     accepted, rejected = admit_checks(
         plan.checks,
         evidence,
@@ -283,7 +284,6 @@ async def run(state: GraphState, ctx: NodeContext) -> GraphState:
     return finish(
         record.model_copy(
             update={
-                "plan": plan,
                 "accepted": checks,
                 "rejected": rejected,
                 "region_withheld": withheld,
