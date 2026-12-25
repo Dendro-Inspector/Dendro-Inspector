@@ -18,6 +18,7 @@ import pytest
 
 from dendro_inspector.config import AppConfig, InvestigationMode, ProviderConfig, Role
 from dendro_inspector.evaluation.trace_replay import (
+    ReplayUnavailableError,
     StoredRecord,
     packet_from_trace,
     replay,
@@ -827,6 +828,15 @@ class TestShadow:
         assert shadow.state.retries == released.state.retries
         assert _rounds(shadow)[0].stop_reason is StopReason.SPEND_LIMIT_REACHED
 
+    def test_it_takes_no_time_a_run_with_a_deadline_would_need(self, run):
+        models = Models(investigator=ASK_FOR_THE_TRUNK, evidence_probe=_read("fluted_muscular"))
+        shadow = run(models, InvestigationMode.SHADOW, deadline_seconds=600)
+        assert models.of("investigator") == models.of("evidence_probe") == []
+        assert shadow.response == run(Models(), InvestigationMode.OFF).response
+        assert shadow.state.budget_stops == ()
+        (only,) = _rounds(shadow)
+        assert (only.applied, only.stop_reason) == (False, StopReason.SPEND_LIMIT_REACHED)
+
     @pytest.mark.parametrize("node", ["investigator", "evidence_probe"])
     def test_a_provider_that_fails_it_does_not_cost_the_answer(self, run, node):
         down = ProviderUnavailableError("connection refused")
@@ -870,6 +880,49 @@ def test_a_case_without_photographs_has_nothing_to_look_at(run, case):
     result = run(models, given=given)
     assert models.of("investigator") == []
     assert _decision(result).status not in NAMED
+
+
+class TestReplayOfAShadowRound:
+    @pytest.fixture
+    def shadowed(self, run):
+        return run(
+            Models(investigator=ASK_FOR_THE_TRUNK, evidence_probe=_read("fluted_muscular")),
+            InvestigationMode.SHADOW,
+        )
+
+    @pytest.mark.parametrize("reviews", ["recorded", "neutral"])
+    def test_one_the_deadline_left_out_is_not_asked_for(self, run, config, repo_root, reviews):
+        live = run(Models(), InvestigationMode.SHADOW, deadline_seconds=600)
+        record = TestReplay._record(live)
+        state = asyncio.run(
+            replay(record, config=config, root=repo_root, reviews=reviews, settings="recorded")
+        )
+        assert state.investigations == ()
+        assert state.decisions == live.state.decisions
+
+    def test_one_that_ran_under_a_deadline_is_replayed(self, shadowed, config, repo_root):
+        """From a trace written before a deadline left the round out."""
+        record = TestReplay._record(shadowed)
+        record.trace["runtime_identity"]["config"]["graph"]["deadline_seconds"] = 600.0
+        state = asyncio.run(
+            replay(record, config=config, root=repo_root, reviews="recorded", settings="recorded")
+        )
+        assert state.investigations[0].ledger == shadowed.state.investigations[0].ledger
+        assert state.decisions == shadowed.state.decisions
+
+    def test_a_deadline_that_leaves_one_unread_is_named(self, shadowed, config, repo_root):
+        limited = config.graph.model_copy(
+            update={"investigation": InvestigationMode.SHADOW, "deadline_seconds": 600.0}
+        )
+        with pytest.raises(ReplayUnavailableError, match=r"investigator.*graph\.deadline_seconds"):
+            asyncio.run(
+                replay(
+                    TestReplay._record(shadowed),
+                    config=config.model_copy(update={"graph": limited}),
+                    root=repo_root,
+                    reviews="recorded",
+                )
+            )
 
 
 class TestReplay:

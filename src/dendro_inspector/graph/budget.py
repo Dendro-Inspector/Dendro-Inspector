@@ -19,7 +19,8 @@ An investigation comes before the first review, so its size includes the three r
 must follow: it may use up what a retry would have cost, and never a review. A call the run
 has not made yet is taken to cost what the most similar one did. The investigator reads what
 the candidate generator reads, the probe reads photographs as the extractor does, and a
-review is no smaller than the candidate call.
+review is no smaller than the candidate call. In shadow mode an investigation is only
+recorded, and it is left out under any limit, a deadline included.
 """
 
 from __future__ import annotations
@@ -91,11 +92,16 @@ def stage_size(stage: Stage, spend: RunSpend, *, investigation: bool = False) ->
 def affords(config: GraphConfig, spend: RunSpend, stage: Stage) -> bool:
     """Whether ``stage`` still fits under the configured limits. No limit affords anything.
 
-    A round that is only recorded fits under no limit. What it used would be missing when a
-    correction or the arbiter is weighed later, and a measurement must not change the answer.
+    A round that is only recorded fits under no limit, a deadline included. What it used would
+    be missing when a correction or the arbiter is weighed later, or when the time runs out,
+    and a measurement must not change the answer.
     """
     if stage is Stage.INVESTIGATION and config.investigation is not InvestigationMode.ENABLED:
-        return config.max_model_calls is None and config.max_tokens is None
+        return (
+            config.max_model_calls is None
+            and config.max_tokens is None
+            and config.deadline_seconds is None
+        )
     requests, tokens = stage_size(
         stage, spend, investigation=config.investigation is InvestigationMode.ENABLED
     )

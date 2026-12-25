@@ -355,6 +355,8 @@ class StopReason(StrEnum):
     NO_NEW_INFORMATION = "no_new_information"
     ROUND_BUDGET_SPENT = "round_budget_spent"
     SPEND_LIMIT_REACHED = "spend_limit_reached"
+    """Left out under a limit of the run. A shadow round is left out under any limit that is
+    set, `deadline_seconds` included, whether or not it was near."""
     NO_PHOTOGRAPHS = "no_photographs"
     UNUSABLE_RESPONSE = "unusable_response"
     PROVIDER_FAILED = "provider_failed"

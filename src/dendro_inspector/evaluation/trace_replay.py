@@ -97,6 +97,7 @@ from dendro_inspector.config import (
     AppConfig,
     EscalationPolicy,
     GraphConfig,
+    InvestigationMode,
     ProviderConfig,
     Role,
 )
@@ -180,11 +181,13 @@ ReviewReplay = Literal["neutral", "recorded"]
 ReplaySettings = Literal["configured", "recorded"]
 
 #: Recorded settings a replay never takes over: the shadow assessment is an extra model
-#: call that decides nothing, and a wall-clock limit means nothing to a scripted run.
+#: call that decides nothing, and a wall-clock limit means nothing to a scripted run. What
+#: the limit did to the route is kept: see :func:`config_as_recorded`.
 _NOT_REPLAYED_SETTINGS: dict[str, object] = {"vision_shadow": False, "deadline_seconds": None}
 
 #: Settings that cannot change which calls a scripted run makes, so a difference in one
-#: is never offered as the reason a recorded route was not followed.
+#: is never offered as the reason a recorded route was not followed. A deadline is, in a
+#: replay with a shadow investigation: that is the one stage it leaves out.
 _NOT_ROUTE_SETTINGS = frozenset(
     {
         "image_max_edge_px",
@@ -222,6 +225,10 @@ def config_as_recorded(
     ``graph_overrides`` are the caller's explicit choices for this replay (the policy
     under test) and win over the recorded value. Providers, prompts and knowledge stay the
     caller's: a replay scripts its own provider and reads today's cards.
+
+    A shadow investigation the recorded deadline left out is switched off: the replay has no
+    deadline that would leave it out again. One with a plan, in a trace from before a
+    deadline did that, is replayed.
     """
     escalation, graph = _recorded_settings(trace)
     if not escalation or not graph:
@@ -236,12 +243,17 @@ def config_as_recorded(
         raise ReplayUnavailableError(
             f"settings: the recorded settings do not fit this version ({fields})"
         ) from exc
+    replayed = dict(_NOT_REPLAYED_SETTINGS)
+    if (
+        recorded_graph.investigation is InvestigationMode.SHADOW
+        and recorded_graph.deadline_seconds is not None
+        and all(record.plan is None for record in investigations_from_trace(trace))
+    ):
+        replayed["investigation"] = InvestigationMode.OFF
     return config.model_copy(
         update={
             "escalation": recorded_escalation,
-            "graph": recorded_graph.model_copy(
-                update={**_NOT_REPLAYED_SETTINGS, **dict(graph_overrides or {})}
-            ),
+            "graph": recorded_graph.model_copy(update={**replayed, **dict(graph_overrides or {})}),
         }
     )
 
@@ -253,11 +265,14 @@ def _settings_hint(trace: Mapping[str, Any], config: AppConfig) -> str:
         "escalation": config.escalation.model_dump(mode="json"),
         "graph": config.graph.model_dump(mode="json"),
     }
+    not_route_settings = _NOT_ROUTE_SETTINGS
+    if config.graph.investigation is InvestigationMode.SHADOW:
+        not_route_settings -= {"deadline_seconds"}
     differing = [
         f"{group}.{name}"
         for group, recorded in (("escalation", escalation), ("graph", graph))
         for name, value in sorted(recorded.items())
-        if name not in _NOT_ROUTE_SETTINGS
+        if name not in not_route_settings
         and name in current[group]
         and current[group][name] != value
     ]

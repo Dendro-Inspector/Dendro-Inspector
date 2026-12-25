@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-from dendro_inspector.config import GraphConfig, load_config
+from dendro_inspector.config import GraphConfig, InvestigationMode, load_config
 from dendro_inspector.evaluation.runner import load_cases
 from dendro_inspector.graph.budget import SPEND_LIMIT_REACHED, Stage, affords, stage_size
 from dendro_inspector.graph.definition import NodeName
@@ -81,6 +81,22 @@ class TestWhatFits:
     def test_a_provider_that_reports_no_usage_is_not_bounded_by_tokens(self):
         silent = RunSpend(requests=6, tokens=0, latest_tokens={})
         assert affords(_limits(max_tokens=1), silent, Stage.CORRECTION_RETRY)
+
+    @pytest.mark.parametrize(
+        ("limits", "fits"),
+        [
+            ({}, True),
+            ({"max_model_calls": 100}, False),
+            ({"max_tokens": 1_000_000}, False),
+            # Not a spend limit, but the time a round takes is missing from the answer's.
+            ({"deadline_seconds": 1800}, False),
+        ],
+    )
+    def test_a_round_that_is_only_recorded_fits_under_no_limit(self, limits, fits):
+        shadow = GraphConfig(investigation=InvestigationMode.SHADOW, **limits)
+        assert affords(shadow, FIRST_PASS, Stage.INVESTIGATION) is fits
+        enabled = shadow.model_copy(update={"investigation": InvestigationMode.ENABLED})
+        assert affords(enabled, FIRST_PASS, Stage.INVESTIGATION)
 
 
 class TestWhatIsCounted:

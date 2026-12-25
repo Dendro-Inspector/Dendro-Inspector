@@ -190,7 +190,8 @@ dendro coverage-audit runs/saved/cases --replay --reviews recorded --settings re
 The first command asks whether today's code reproduces each stored answer; the second
 changes one policy and nothing else. Two recorded settings are never taken over: the
 shadow vision assessment, which is an extra model call that decides nothing, and the
-wall-clock deadline. A trace that records no settings is reported unavailable; it is not
+wall-clock deadline. A shadow investigation the deadline left out is not run in the replay
+either. A trace that records no settings is reported unavailable; it is not
 replayed under this environment's settings instead. Each record's `replay_settings` says
 which of the two it ran under.
 

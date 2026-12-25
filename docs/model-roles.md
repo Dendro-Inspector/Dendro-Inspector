@@ -429,7 +429,7 @@ question. It is `off` by default.
 | Mode | What happens |
 | --- | --- |
 | `off` | Neither node runs. Every prompt and call is as released. |
-| `shadow` | One round is run and recorded in the trace's `investigations`. Evidence, reviews and answer are as released, also when one of its calls fails. Costs up to two model calls. Not run under a spend limit, where those calls could displace a later stage. |
+| `shadow` | One round is run and recorded in the trace's `investigations`. Evidence, reviews and answer are as released, also when one of its calls fails. Costs up to two model calls. Not run under a spend limit or a deadline, where those calls could displace a later stage or take the time the answer needs. |
 | `enabled` | What the looks found is merged into the evidence, and quality, candidates and reviews are derived from it. A correction retry looks again instead of extracting everything anew. |
 
 `DENDRO_INVESTIGATION_ROUNDS` (default 2, at most 3) bounds the rounds and
