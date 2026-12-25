@@ -39,7 +39,11 @@ from dendro_inspector.providers.base import (
 from dendro_inspector.providers.registry import ProviderRegistry
 from dendro_inspector.runner import CaseRunResult, build_context
 from dendro_inspector.schemas.decisions import DecisionStatus
-from dendro_inspector.schemas.evidence import EvidencePacket
+from dendro_inspector.schemas.evidence import (
+    AttachmentStatus,
+    AttestationStatus,
+    EvidencePacket,
+)
 from dendro_inspector.schemas.input import CaseInput, ImageRef, PartAttestation
 from dendro_inspector.schemas.investigation import (
     InvestigationTrigger,
@@ -613,6 +617,108 @@ class TestAReadingAgainstTheAnswer:
         # The same readings without the memory of the first look would admit it.
         forgetful = EvidencePacket.model_validate(evidence.model_dump())
         assert validate_candidate_set(proposed, forgetful, knowledge).candidates
+
+
+FRUIT = "nutlet_with_three_lobed_bract"
+#: The uploader's word that the loose part on p2 came from the tree on p1.
+WORD = PartAttestation(attestation_id="attest-1", part_image_ids=("p2",), tree_image_ids=("p1",))
+
+
+def _fruit(observation_id="obs-3", **more):
+    loose = {"subject_id": "in_the_hand", "attachment": "confirmed_detached"}
+    return _seen(observation_id, "fruit.type", FRUIT, "p2", **{**loose, **more})
+
+
+def _trunk_and_a_loose_part(*read_of_the_part):
+    twig = _seen("obs-2", "leaf.type", "broadleaf_simple", attachment="confirmed_attached")
+    return _packet(
+        BARK,
+        twig,
+        *read_of_the_part,
+        subjects=[
+            {"subject_id": "standing_tree", "kind": "standing_tree", "image_ids": ["p1"]},
+            {"subject_id": "in_the_hand", "kind": "detached_part", "image_ids": ["p2"]},
+        ],
+    )
+
+
+def _a_look_at_the_fruit(*read_before, asked_of="in_the_hand", subject_match="unclear"):
+    """A close view of a fruit in a hand: clear, and nothing in it shows whose it is."""
+    return Models(
+        evidence_extractor=_trunk_and_a_loose_part(*read_before),
+        candidate_generator=[BEFORE, AFTER],
+        investigator=[{"checks": [_check("fruit.type", "p2", subject_id=asked_of)]}, STOP],
+        evidence_probe=_read(FRUIT, subject_match=subject_match, attachment="confirmed_detached"),
+    )
+
+
+class TestAPartTheUploaderVouchedFor:
+    """What the extraction could not make out is covered by the statement all the same."""
+
+    @staticmethod
+    def _of_the_tree(result: CaseRunResult) -> tuple[Any, ...]:
+        decision = next(d for d in result.state.decisions if d.subject_id == "standing_tree")
+        return decision.status, decision.selected_taxon, decision.confidence_band
+
+    @pytest.fixture
+    def told(self, case):
+        return case.model_copy(update={"part_attestations": (WORD,)})
+
+    @pytest.mark.parametrize(
+        ("read_before", "asked_of"),
+        [
+            ((), "in_the_hand"),
+            ((), "standing_tree"),
+            ((_fruit(reliability="low"),), "standing_tree"),
+            ((_fruit(attachment="unknown"),), "standing_tree"),
+        ],
+    )
+    def test_a_look_that_makes_it_out_is_worth_what_the_extraction_would_have_been(
+        self, run, told, read_before, asked_of
+    ):
+        read_at_once = run(
+            Models(
+                evidence_extractor=_trunk_and_a_loose_part(_fruit()),
+                candidate_generator=_ranked(("carpinus", ["obs-1", "obs-3"])),
+            ),
+            InvestigationMode.OFF,
+            given=told,
+        )
+        assert self._of_the_tree(read_at_once)[:2] == (DecisionStatus.PROBABLE, "carpinus")
+        models = _a_look_at_the_fruit(*read_before, asked_of=asked_of)
+        result = run(models, given=told)
+        (entry,) = _rounds(result)[0].ledger
+        assert (entry.effect, entry.subject_id) == (LedgerEffect.ADDED, asked_of)
+        assert self._of_the_tree(result) == self._of_the_tree(read_at_once)
+        assert "(look-1-1) were counted as this tree's on your word" in _limitations(result)
+        # A statement is for code to weigh. No model is shown that there is one.
+        assert not any(WORD.attestation_id in call.prompt for call in models.calls)
+
+    @pytest.mark.parametrize("asked_of", ["in_the_hand", "standing_tree"])
+    def test_without_their_word_it_says_nothing_about_the_tree(self, run, asked_of):
+        released = run(Models(evidence_extractor=_trunk_and_a_loose_part()), InvestigationMode.OFF)
+        result = run(_a_look_at_the_fruit(asked_of=asked_of))
+        assert result.state.decisions == released.state.decisions
+        assert self._of_the_tree(result)[0] not in NAMED
+
+    def test_what_the_look_places_on_another_tree_is_not_theirs_to_give(self, run, told):
+        result = run(_a_look_at_the_fruit(**OTHER_TREE), given=told)
+        assert _rounds(result)[0].ledger[0].effect is LedgerEffect.OTHER_SUBJECT
+        assert self._of_the_tree(result)[0] not in NAMED
+
+    def test_every_extraction_says_anew_what_their_word_came_to(self, run, told):
+        models = Models(
+            evidence_extractor=[
+                _trunk_and_a_loose_part(_fruit()),
+                _trunk_and_a_loose_part(_fruit(reliability="low")),
+            ],
+            candidate_generator=[_ranked(("carpinus", ["obs-1", "obs-3"])), BEFORE],
+            confidence_reviewer=[REREAD, CONTENT],
+        )
+        result = run(models, InvestigationMode.OFF, given=told)
+        assert result.state.retries == 1
+        (outcome,) = result.state.attestations
+        assert outcome.status is AttestationStatus.NOTHING_CREDITED
 
 
 class TestAnAlternativeNobodyProposed:
@@ -1190,6 +1296,27 @@ class TestReplay:
         )
         assert state.decisions == disputed.state.decisions
         assert any(gap.startswith("objections:") for gap in replay_gaps(record.trace))
+
+    def test_a_look_the_uploader_vouched_for_is_credited_again(self, run, case, config, repo_root):
+        told = case.model_copy(update={"part_attestations": (WORD,)})
+        live = run(_a_look_at_the_fruit(), given=told)
+        state = asyncio.run(
+            replay(
+                self._record(live),
+                config=config,
+                root=repo_root,
+                reviews="recorded",
+                settings="recorded",
+            )
+        )
+        credited = state.evidence.observations[-1]
+        assert (credited.observation_id, credited.subject_id, credited.attachment) == (
+            "look-1-1",
+            "standing_tree",
+            AttachmentStatus.USER_ATTESTED,
+        )
+        assert state.evidence == live.state.evidence
+        assert state.decisions == live.state.decisions
 
     @pytest.mark.parametrize("settings", ["configured", "recorded"])
     def test_a_neutral_replay_starts_from_the_evidence_it_left(

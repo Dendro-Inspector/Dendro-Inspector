@@ -15,7 +15,12 @@ from pydantic import Field, model_validator
 from dendro_inspector.schemas.base import Contract, FeaturePath, Identifier, ShortText, ValueToken
 from dendro_inspector.schemas.candidates import CandidateSet, OpenWorldCandidate
 from dendro_inspector.schemas.decisions import AuthorityCheckTrace, CaseResponse, FinalDecision
-from dendro_inspector.schemas.evidence import EvidencePacket, KnowledgeCoverage, Observation
+from dendro_inspector.schemas.evidence import (
+    AttestationOutcome,
+    EvidencePacket,
+    KnowledgeCoverage,
+    Observation,
+)
 from dendro_inspector.schemas.input import CaseInput
 from dendro_inspector.schemas.investigation import InvestigationRecord, LedgerEntry
 from dendro_inspector.schemas.reviews import CorrectionDirective, ReviewResult, ReviewSynthesis
@@ -121,6 +126,14 @@ class GraphState(Contract):
     guard: GuardReport | None = None
     plan: InspectionPlan | None = None
     evidence: EvidencePacket | None = None
+    attestations: tuple[AttestationOutcome, ...] = Field(
+        default=(),
+        description=(
+            "What each of the uploader's statements came to in the present extraction. "
+            "Replaced by every extraction. Says which photographs a later look may credit "
+            "on their word. Shown to no model."
+        ),
+    )
     proposed_target_subject_id: Identifier | None = Field(
         default=None,
         description=(

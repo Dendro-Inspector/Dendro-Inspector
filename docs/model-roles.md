@@ -460,9 +460,9 @@ question. It is `off` by default.
 | The same value again | Nothing. One photograph agreeing with itself is not a second witness |
 | A declared narrower value | Added beside the general one if it counts for no more than that one does; otherwise nothing |
 | A different value | Both stay in the packet and neither supports anything; the answer says so |
-| The part is not attached, or it is another tree | The reading no longer supports anything |
+| The part is not attached, or it is another tree | The reading no longer supports anything, or counts on the uploader's word if they vouched for the part |
 | Either of these two, of a reading that ruled a tree out | That tree stays ruled out |
-| It cannot tell, or cannot tell whose it is | Nothing |
+| It cannot tell, or cannot tell whose it is | Nothing, unless the uploader has said whose part it is |
 
 **What stays the same.** The board, the plan and a raised alternative are not evidence. A
 name still needs a trusted, distinguishing reading on its card; confidence caps, reviewer
@@ -470,8 +470,10 @@ findings, escalation and abstention apply unchanged, because new evidence re-ent
 at the quality gate. A look can lower trust in an earlier reading and never raise it. It takes
 away support, not an objection: the caller that chooses the looks knows the hypotheses, and
 must not be able to clear one by having the evidence against it read again. What
-the uploader vouched for is not taken away by a close view that cannot show the tree; their
-word covers the parts in that photograph and not a trunk behind them.
+the uploader vouched for is not taken away by a close view that cannot show the tree. Their
+word covers the parts in that photograph and not a trunk behind them, whether or not the
+extraction could read them: what a look makes out there counts for the tree they named, with
+the same cap.
 
 **What it can change for the worse.** Every look is another chance of a misreading, and a
 misread distinguishing feature can earn a wrong name that the released graph would have

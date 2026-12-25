@@ -28,6 +28,7 @@ from dendro_inspector.knowledge.blinding import names_a_taxon, names_to_withhold
 from dendro_inspector.knowledge.evidence_ledger import merge_results
 from dendro_inspector.knowledge.taxon_cards import card_value_vocabulary
 from dendro_inspector.nodes._support import case_image_inputs, locale_of
+from dendro_inspector.nodes.field_attestation import attested_parts
 from dendro_inspector.nodes.investigator import call_failed
 from dendro_inspector.providers.base import (
     ImageInput,
@@ -224,6 +225,7 @@ async def run(state: GraphState, ctx: NodeContext) -> GraphState:
         vocabulary=ctx.knowledge.vocabulary(),
         round_index=record.round_index,
         closed=_closed_values(ctx),
+        vouched=attested_parts(state.attestations, evidence),
     )
     record = record.model_copy(
         update={"report": report, "ledger": outcome.entries, "close_ups": close_ups}

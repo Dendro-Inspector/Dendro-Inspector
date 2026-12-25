@@ -28,6 +28,7 @@ from dendro_inspector.knowledge.evidence_hierarchy import EvidenceTrust, observa
 from dendro_inspector.nodes.field_attestation import (
     apply_part_attestations,
     attested_evidence_ids,
+    attested_parts,
 )
 from dendro_inspector.observability.trace import TraceRecorder
 from dendro_inspector.schemas.evidence import (
@@ -265,6 +266,67 @@ class TestWhichTree:
 
         assert attested is packet
         assert outcomes[0].status is AttestationStatus.NO_TREE
+
+
+class TestWhatALaterLookMayCredit:
+    """The same statement, asked about a reading the extraction did not make."""
+
+    def _covered(
+        self, packet: EvidencePacket, *statements: PartAttestation
+    ) -> dict[tuple[str, str], str]:
+        attested, outcomes = apply_part_attestations(_case(*statements), packet)
+        return attested_parts(outcomes, attested)
+
+    def test_nothing_without_a_statement(self):
+        assert self._covered(_packet()) == {}
+
+    def test_the_named_photograph_also_when_nothing_there_was_credited(self):
+        assert self._covered(_packet(), _statement(parts=("img-3",))) == {
+            (TREE, "img-3"): TREE,
+            (LOOSE, "img-3"): TREE,
+        }
+
+    def test_a_part_the_extraction_could_not_credit_is_still_theirs(self):
+        stray = _obs("obs-stray", "leaf.shape", "broad_ovate", LOOSE, reliability=Reliability.LOW)
+        assert self._covered(_packet(stray), _statement()) == {
+            (TREE, "img-2"): TREE,
+            (LOOSE, "img-2"): TREE,
+        }
+
+    @pytest.mark.parametrize("tree", [("img-2",), ("img-1", "img-3")])
+    def test_a_statement_that_names_no_one_tree_covers_nothing(self, tree):
+        other = Subject(subject_id="tree_2", kind=SubjectKind.STANDING_TREE, image_ids=("img-3",))
+        assert self._covered(_packet(subjects=(other,)), _statement(tree=tree)) == {}
+
+    def test_an_identity_of_its_own_is_not_covered(self):
+        others = (
+            Subject(subject_id="tree_2", kind=SubjectKind.STANDING_TREE, image_ids=("img-2",)),
+            Subject(subject_id="log_1", kind=SubjectKind.LOG, image_ids=("img-2",)),
+            Subject(subject_id="cut_1", kind=SubjectKind.WOOD_SURFACE, image_ids=("img-2",)),
+            Subject(
+                subject_id="leaf_of_tree_2",
+                kind=SubjectKind.DETACHED_PART,
+                image_ids=("img-2",),
+                parent_subject_id="tree_2",
+            ),
+        )
+        covered = self._covered(_packet(subjects=others), _statement(parts=("img-3", "img-2")))
+        assert {subject_id for subject_id, _ in covered} == {TREE}
+
+    def test_of_two_statements_about_one_photograph_the_first_decides_for_the_part(self):
+        # As it does for a reading: once credited to one tree it is not moved to another.
+        other = Subject(subject_id="tree_2", kind=SubjectKind.STANDING_TREE, image_ids=("img-3",))
+        stray = _obs("obs-stray", "leaf.shape", "broad_ovate", LOOSE, reliability=Reliability.LOW)
+        covered = self._covered(
+            _packet(stray, subjects=(other,)),
+            _statement(tree=("img-3",)),
+            _statement(attestation_id="attest-2"),
+        )
+        assert covered == {
+            ("tree_2", "img-2"): "tree_2",
+            (LOOSE, "img-2"): "tree_2",
+            (TREE, "img-2"): TREE,
+        }
 
 
 class TestTheInputContract:

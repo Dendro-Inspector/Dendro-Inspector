@@ -22,8 +22,9 @@ The rules are asymmetric on purpose, because the second look is at the same phot
 * ownership can only be lowered. A second look that does not see the leaf attached is a
   reason to doubt it; one that does is the same kind of claim as the first. Where the
   uploader has said whose part a photograph shows, no look takes that away: they were there,
-  and a close view of a leaf in a hand cannot show the tree it came from. It covers parts
-  only, and nothing new is added that the look placed on another tree.
+  and a close view of a leaf in a hand cannot show the tree it came from. Their word also
+  covers what a look is the first to make out there. It covers parts only, and nothing new
+  is added that the look placed on another tree.
 
 Pure functions over contracts. No taxon, card or model is consulted.
 """
@@ -160,16 +161,12 @@ class LedgerOutcome:
     """Trusted readings this round lowered, as they were: see ``GraphState.objections``."""
 
 
-def _observation(
-    check: EvidenceCheck, result: CheckResult, observation_id: str, *, vouched: bool
-) -> Observation:
+def _observation(check: EvidenceCheck, result: CheckResult, observation_id: str) -> Observation:
     """Bind a reading to the check that asked for it.
 
     Subject, photograph and feature come from the check, never from the reply, so a look
     cannot file what it saw under another tree. A part whose attachment, or a cut whose
     surface, was not stated is recorded as unknown, which the trust boundary discounts.
-    ``vouched``: the uploader said this photograph shows parts of this subject. A clear
-    reading is then credited as theirs, at the capped trust that carries, and never more.
     """
     attachment = (
         result.attachment or AttachmentStatus.UNKNOWN
@@ -179,13 +176,6 @@ def _observation(
     if attachment is AttachmentStatus.USER_ATTESTED:
         # Only the uploader's own statement sets this; a model saying it proves nothing.
         attachment = AttachmentStatus.UNKNOWN
-    elif (
-        vouched
-        and attachment not in (None, AttachmentStatus.UNKNOWN)
-        and result.reliability is not Reliability.LOW
-        and result.visibility in (Visibility.CLEAR, Visibility.PARTIAL)
-    ):
-        attachment = AttachmentStatus.USER_ATTESTED
     return Observation(
         observation_id=observation_id,
         feature=check.feature,
@@ -206,6 +196,58 @@ def _observation(
     )
 
 
+def _creditable(reading: Observation) -> bool:
+    """Whether the uploader's word can carry this reading of a part.
+
+    It says whose the part is. It repairs no doubt about what was read, and places nothing
+    the look could not place.
+    """
+    return (
+        reading.attachment not in (None, AttachmentStatus.UNKNOWN)
+        and reading.reliability is not Reliability.LOW
+        and reading.visibility in (Visibility.CLEAR, Visibility.PARTIAL)
+    )
+
+
+def _credited(reading: Observation, tree: str) -> Observation:
+    """The reading as the tree's by the uploader's word: at capped trust, and never more."""
+    if not _creditable(reading):
+        return reading
+    return reading.model_copy(
+        update={"subject_id": tree, "attachment": AttachmentStatus.USER_ATTESTED}
+    )
+
+
+def _first_vouched_look(
+    fresh: Observation,
+    tree: str,
+    check: EvidenceCheck,
+    readings: Collection[Observation],
+    vouched: Mapping[tuple[str, str], str],
+    vocabulary: ValueVocabulary,
+) -> Observation:
+    """A first look at a part the uploader said is this tree's.
+
+    The tree and its loose part are one witness in a photograph, whichever is asked about.
+    The tree gets no second reading of a feature from it, and none that contradicts what was
+    read of the part: that is a disagreement, and it supports nothing. What such a look read
+    of the part stays the part's own.
+    """
+    answered = any(
+        other.subject_id == tree
+        or (
+            vouched.get((other.subject_id, check.image_id)) == tree
+            and not vocabulary.compatible(check.feature, fresh.value, other.value)
+        )
+        for other in readings
+        if (other.image_id, other.feature) == (check.image_id, check.feature)
+        and is_positive_reading(other.value)
+    )
+    if not answered:
+        return _credited(fresh, tree)
+    return _disarmed(fresh) if fresh.subject_id == tree else fresh
+
+
 def _disarmed(observation: Observation) -> Observation:
     return observation.model_copy(
         update={"visibility": Visibility.OBSCURED, "reliability": Reliability.LOW}
@@ -214,6 +256,17 @@ def _disarmed(observation: Observation) -> Observation:
 
 def _weaker(first: AttachmentStatus, second: AttachmentStatus) -> AttachmentStatus:
     return max(first, second, key=_OWNERSHIP.index)
+
+
+def _lowered(owned: AttachmentStatus, seen: AttachmentStatus, *, vouched: bool) -> AttachmentStatus:
+    """A part's ownership after a look that saw it as ``seen``.
+
+    What the uploader vouched for falls to their word and no lower: a look can doubt that the
+    part was seen on the tree, and not that they know where it came from.
+    """
+    if vouched:
+        seen = min(seen, AttachmentStatus.USER_ATTESTED, key=_OWNERSHIP.index)
+    return _weaker(owned, seen)
 
 
 def _narrower(vocabulary: ValueVocabulary, feature: str, value: str, than: str) -> bool:
@@ -226,24 +279,31 @@ def _recheck(
     result: CheckResult,
     vocabulary: ValueVocabulary,
     elsewhere: Collection[str],
+    *,
+    vouched: bool,
 ) -> tuple[LedgerEffect, Observation, Observation | None]:
     """The effect of a second look, the earlier reading after it, and any new observation.
 
     ``elsewhere`` holds the other values read of this feature on this photograph. Bark is
     recorded once per height, so a second look that returns one of those landed on another
-    part of the trunk: it neither confirms this reading nor disputes it.
+    part of the trunk: it neither confirms this reading nor disputes it. ``vouched``: the
+    uploader's word covers the earlier reading too, however it came to count.
     """
     attested = earlier.attachment is AttachmentStatus.USER_ATTESTED
     if attested and result.subject_match is not SubjectMatch.SAME:
         return LedgerEffect.SUBJECT_UNCLEAR, earlier, None
     if result.subject_match is SubjectMatch.OTHER:
         # Somebody else's part. Said of the reading itself and not of the subject: the packet
-        # keeps it, and it stops counting for this tree.
+        # keeps it, and it stops counting for this tree, or counts on the uploader's word.
         if earlier.attachment is not None:
             return (
                 LedgerEffect.OWNERSHIP_LOWERED,
                 earlier.model_copy(
-                    update={"attachment": _weaker(earlier.attachment, AttachmentStatus.UNKNOWN)}
+                    update={
+                        "attachment": _lowered(
+                            earlier.attachment, AttachmentStatus.UNKNOWN, vouched=vouched
+                        )
+                    }
                 ),
                 None,
             )
@@ -257,14 +317,19 @@ def _recheck(
         if any(vocabulary.compatible(earlier.feature, fresh.value, other) for other in elsewhere):
             return LedgerEffect.NOT_RESOLVED, earlier, None
         return LedgerEffect.CONTESTED, _disarmed(earlier), _disarmed(fresh)
+    if attested:
+        # A closer reading of a part counts on the word the first one counts on. Credited
+        # before the two are compared, or a disputed reading would be let back in by it.
+        fresh = _credited(fresh, earlier.subject_id)
     if earlier.attachment is not None and fresh.attachment is not None:
-        weaker = _weaker(earlier.attachment, fresh.attachment)
-        if weaker is not earlier.attachment and not attested:
+        lowered = _lowered(earlier.attachment, fresh.attachment, vouched=vouched)
+        if lowered is not earlier.attachment and not attested:
             return (
                 LedgerEffect.OWNERSHIP_LOWERED,
-                earlier.model_copy(update={"attachment": weaker}),
+                earlier.model_copy(update={"attachment": lowered}),
                 None,
             )
+        weaker = _weaker(earlier.attachment, fresh.attachment)
         fresh = fresh.model_copy(update={"attachment": weaker})
     # Trusted above the general reading, a narrower one would raise it under another name.
     if _narrower(vocabulary, earlier.feature, fresh.value, earlier.value) and (
@@ -282,6 +347,7 @@ def merge_results(
     vocabulary: ValueVocabulary,
     round_index: int,
     closed: Mapping[str, Collection[str]] = MappingProxyType({}),
+    vouched: Mapping[tuple[str, str], str] = MappingProxyType({}),
 ) -> LedgerOutcome:
     """Account for every accepted check and return the packet it leaves.
 
@@ -292,14 +358,13 @@ def merge_results(
     is not on the list is not a reading of such a feature: kept, a near-synonym would
     contradict every card that states the feature in the listed word. Elsewhere a word of
     the model's own is an honest reading, as it is for the extractor.
+
+    ``vouched`` holds whose the parts in a photograph are by the uploader's word: from the
+    subject asked about and the photograph to their tree. A new reading they cover is filed
+    under that tree, and its entry keeps the subject that was asked about.
     """
     observations = {
         observation.observation_id: observation for observation in evidence.observations
-    }
-    vouched = {
-        (observation.subject_id, observation.image_id)
-        for observation in evidence.observations
-        if observation.attachment is AttachmentStatus.USER_ATTESTED
     }
     # Observations and inferences are cited by the same kind of id.
     taken = {*observations, *(inference.inference_id for inference in evidence.inferences)}
@@ -320,13 +385,16 @@ def merge_results(
             ):
                 # Whose part it is was still seen, so the reply is read on without its value.
                 result = result.model_copy(update={"outcome": CheckOutcome.NOT_RESOLVABLE})
+            fresh = _observation(check, result, _free_id(round_index, index, taken))
             # The uploader vouches for the parts in a photograph, never for a trunk behind them.
-            attested = (
-                requires_attachment(check.feature) and (check.subject_id, check.image_id) in vouched
+            tree = (
+                vouched.get((check.subject_id, check.image_id))
+                if requires_attachment(check.feature)
+                else None
             )
-            fresh = _observation(
-                check, result, _free_id(round_index, index, taken), vouched=attested
-            )
+            if tree is not None and earlier is None:
+                readings = (*observations.values(), *added)
+                fresh = _first_vouched_look(fresh, tree, check, readings, vouched, vocabulary)
             if earlier is not None:
                 effect, observations[earlier.observation_id], new = _recheck(
                     earlier,
@@ -342,10 +410,15 @@ def merge_results(
                         and other.image_id == earlier.image_id
                         and is_positive_reading(other.value)
                     ),
+                    vouched=tree == earlier.subject_id and _creditable(earlier),
                 )
             elif result.subject_match is SubjectMatch.OTHER:
                 effect = LedgerEffect.OTHER_SUBJECT
-            elif result.subject_match is SubjectMatch.UNCLEAR and not attested:
+            elif result.subject_match is SubjectMatch.UNCLEAR and (
+                tree is None or fresh.is_attached
+            ):
+                # The uploader's word answers whose it is, but not for a reading that would
+                # count on the look's own claim to have seen the part attached.
                 effect = LedgerEffect.SUBJECT_UNCLEAR
             elif result.outcome is not CheckOutcome.READ or not is_positive_reading(fresh.value):
                 effect = LedgerEffect.NOT_RESOLVED

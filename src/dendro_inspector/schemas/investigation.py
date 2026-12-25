@@ -342,7 +342,8 @@ class LedgerEntry(Contract):
         default=False,
         description=(
             "The look took support away from a trusted reading. It counts for no tree now, "
-            "and still counts against the trees it does not fit."
+            "or only on the uploader's word, and still counts against the trees it does not "
+            "fit."
         ),
     )
 

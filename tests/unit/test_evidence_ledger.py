@@ -67,6 +67,7 @@ def _packet(*observations, **more):
         subjects=(
             Subject(subject_id="tree", image_ids=("p1", "p2")),
             Subject(subject_id="neighbour", image_ids=("p2",)),
+            Subject(subject_id="in_the_hand", image_ids=("p1",)),
         ),
         observations=observations,
         **more,
@@ -98,18 +99,19 @@ def _result(value="smooth_grey", **more):
     )
 
 
-def _outcome(packet, check, result):
+def _outcome(packet, check, result, **more):
     return merge_results(
         packet,
         (check,),
         {result.check_id: result} if result else {},
         vocabulary=VOCABULARY,
         round_index=1,
+        **more,
     )
 
 
-def _merge(packet, check, result):
-    outcome = _outcome(packet, check, result)
+def _merge(packet, check, result, **more):
+    outcome = _outcome(packet, check, result, **more)
     (entry,) = outcome.entries
     return outcome.evidence, entry
 
@@ -334,8 +336,9 @@ class TestASecondLook:
         ("rays.visibility", "prominent", "prominent_broad"),
     ],
 )
-def test_no_second_look_is_trusted_above_the_reading_it_repeats(feature, general, narrower):
-    """However well the look saw it, and whatever was in doubt the first time."""
+@pytest.mark.parametrize("said", [{}, {("tree", "p1"): "tree"}], ids=["", "vouched_for"])
+def test_no_second_look_is_trusted_above_the_reading_it_repeats(feature, general, narrower, said):
+    """However well the look saw it, whatever was in doubt, and whoever vouched for the part."""
     parts = tuple(AttachmentStatus) if requires_attachment(feature) else (None,)
     cuts = tuple(WoodSurface) if requires_wood_surface(feature) else (None,)
     ways = tuple(product(Visibility, Reliability, parts, cuts))
@@ -357,7 +360,7 @@ def test_no_second_look_is_trusted_above_the_reading_it_repeats(feature, general
         )
         before = _packet(earlier)
         for look in looks:
-            after, entry = _merge(before, check, look)
+            after, entry = _merge(before, check, look, vouched=said)
             best = max(observation_trust(reading) for reading in after.observations)
             assert best <= observation_trust(earlier), (earlier, look, entry.effect)
             refined += entry.effect is LedgerEffect.REFINED
@@ -427,51 +430,324 @@ def test_every_card_is_ruled_out_after_a_disputed_look_exactly_as_before_it(know
     assert ruled_out > len(cards)
 
 
+def _in_the_hand(value="triangular", feature="leaf.shape", **more):
+    """What the extraction read of a loose part and a statement about it could not credit."""
+    doubtful = {"attachment": AttachmentStatus.CONFIRMED_DETACHED, "reliability": "low"}
+    return _seen("obs-3", feature, value, subject_id="in_the_hand", **{**doubtful, **more})
+
+
 class TestWhatTheUploaderVouchedFor:
     """The uploader was there. A close view of a leaf cannot show the tree it came from."""
 
     LEAF = _seen(
         feature="leaf.shape", value="triangular", attachment=AttachmentStatus.USER_ATTESTED
     )
+    #: Their statement: the parts on p1 are the tree's, whichever of the two is asked about.
+    SAID = {("tree", "p1"): "tree", ("in_the_hand", "p1"): "tree"}  # noqa: RUF012
 
+    @pytest.mark.parametrize("said", [{}, SAID], ids=["not_covered", "covered"])
     @pytest.mark.parametrize("match", list(SubjectMatch))
     @pytest.mark.parametrize("attachment", ["confirmed_detached", "unknown", "confirmed_attached"])
-    def test_a_look_that_agrees_does_not_take_it_away(self, match, attachment):
+    def test_a_look_that_agrees_does_not_take_it_away(self, match, attachment, said):
         before = _packet(self.LEAF)
         after, entry = _merge(
             before,
             _check("leaf.shape", rechecks="obs-1"),
             _result("triangular", subject_match=match, attachment=attachment),
+            vouched=said,
         )
         assert entry.effect in {LedgerEffect.CONFIRMED, LedgerEffect.SUBJECT_UNCLEAR}
         assert after == before
 
     @pytest.mark.parametrize(
-        ("attachment", "reliability", "expected"),
+        ("attachment", "reliability", "visibility", "expected"),
         [
-            ("confirmed_detached", "high", AttachmentStatus.USER_ATTESTED),
+            ("confirmed_detached", "high", "clear", AttachmentStatus.USER_ATTESTED),
             # Attached to the twig in the photograph, which is not the tree itself.
-            ("confirmed_attached", "high", AttachmentStatus.USER_ATTESTED),
-            ("unknown", "high", AttachmentStatus.UNKNOWN),
-            ("confirmed_detached", "low", AttachmentStatus.CONFIRMED_DETACHED),
+            ("confirmed_attached", "high", "partial", AttachmentStatus.USER_ATTESTED),
+            ("unknown", "high", "clear", AttachmentStatus.UNKNOWN),
+            ("confirmed_detached", "low", "clear", AttachmentStatus.CONFIRMED_DETACHED),
+            ("confirmed_detached", "high", "obscured", AttachmentStatus.CONFIRMED_DETACHED),
         ],
     )
+    @pytest.mark.parametrize("read_before", ["nothing", "credited", "doubtful"])
     def test_a_new_reading_of_that_photograph_is_theirs_and_stays_capped(
-        self, attachment, reliability, expected
+        self, read_before, attachment, reliability, visibility, expected
     ):
+        before = {"nothing": (), "credited": (self.LEAF,), "doubtful": (_in_the_hand(),)}
         after, entry = _merge(
-            _packet(self.LEAF),
+            _packet(*before[read_before]),
             _check("leaf.petiole"),
             _result(
                 "long_flattened",
                 subject_match="unclear",
                 attachment=attachment,
                 reliability=reliability,
+                visibility=visibility,
             ),
+            vouched=self.SAID,
         )
         assert entry.effect is LedgerEffect.ADDED
         assert after.observations[-1].attachment is expected
         assert observation_trust(after.observations[-1]) <= EvidenceTrust.CAPPED_POSITIVE
+
+    def test_a_reading_credited_before_is_not_their_word(self):
+        """What the extraction made of a photograph does not say what the statement covers."""
+        before = _packet(self.LEAF)
+        after, entry = _merge(
+            before,
+            _check("leaf.petiole"),
+            _result("long_flattened", subject_match="unclear", attachment="confirmed_detached"),
+        )
+        assert entry.effect is LedgerEffect.SUBJECT_UNCLEAR
+        assert after == before
+
+    def test_the_loose_part_is_asked_about_and_the_tree_is_credited(self):
+        before = _packet()
+        after, entry = _merge(
+            before,
+            _check("leaf.shape", subject_id="in_the_hand"),
+            _result("triangular", subject_match="unclear", attachment="confirmed_detached"),
+            vouched=self.SAID,
+        )
+        (leaf,) = after.observations
+        assert (entry.effect, entry.subject_id, entry.observation_id) == (
+            LedgerEffect.ADDED,
+            "in_the_hand",
+            leaf.observation_id,
+        )
+        assert (leaf.subject_id, leaf.attachment) == ("tree", AttachmentStatus.USER_ATTESTED)
+        assert after.subjects == before.subjects
+
+    @pytest.mark.parametrize(
+        ("read_before", "asked_of", "counted"),
+        [
+            # Read doubtfully, and made out by the look: one reading for the tree.
+            (_in_the_hand("triangular"), "tree", ["look-1-1"]),
+            # The look says otherwise. Neither supports anything.
+            (_in_the_hand("ovate"), "tree", []),
+            # The tree has its reading. The same leaf under its other name adds none, whether
+            # it agrees or not.
+            (LEAF, "in_the_hand", ["obs-1"]),
+            (LEAF.model_copy(update={"value": "ovate"}), "in_the_hand", ["obs-1"]),
+            # A photograph nothing was made out in has not answered. Another one is another
+            # witness.
+            (_in_the_hand("not_resolvable"), "tree", ["look-1-1"]),
+            (LEAF.model_copy(update={"image_id": "p2"}), "tree", ["obs-1", "look-1-1"]),
+        ],
+    )
+    @pytest.mark.parametrize("attachment", ["confirmed_detached", "confirmed_attached"])
+    def test_one_photograph_is_one_witness(self, read_before, asked_of, counted, attachment):
+        after, entry = _merge(
+            _packet(read_before),
+            _check("leaf.shape", subject_id=asked_of),
+            _result("triangular", attachment=attachment),
+            vouched=self.SAID,
+        )
+        assert entry.effect is LedgerEffect.ADDED
+        assert after.observations[0] == read_before
+        assert [o.observation_id for o in positive_observations_for(after, "tree")] == counted
+
+    @pytest.mark.parametrize("attachment", ["confirmed_detached", "confirmed_attached"])
+    def test_what_the_tree_has_already_stays_the_reading_of_the_part(self, attachment):
+        packet, check = _packet(self.LEAF), _check("leaf.shape", subject_id="in_the_hand")
+        reply = _result("triangular", attachment=attachment)
+        assert _merge(packet, check, reply, vouched=self.SAID) == _merge(packet, check, reply)
+
+    @pytest.mark.parametrize("order", [("tree", "in_the_hand"), ("in_the_hand", "tree")])
+    @pytest.mark.parametrize("attachment", ["confirmed_detached", "confirmed_attached"])
+    def test_asked_under_both_names_at_once_it_still_answers_once(self, order, attachment):
+        checks = [
+            _check("leaf.shape", subject_id=subject, check_id=f"c{n}")
+            for n, subject in enumerate(order)
+        ]
+        reply = _result("triangular", attachment=attachment)
+        outcome = merge_results(
+            _packet(),
+            checks,
+            {c.check_id: reply.model_copy(update={"check_id": c.check_id}) for c in checks},
+            vocabulary=VOCABULARY,
+            round_index=1,
+            vouched=self.SAID,
+        )
+        (counted,) = positive_observations_for(outcome.evidence, "tree")
+        assert observation_trust(counted) is EvidenceTrust.CAPPED_POSITIVE
+
+    def test_it_does_not_answer_for_a_doubtful_leaf_the_look_calls_attached(self):
+        """Not credited, it would count on the claim of a look that cannot tell whose it is."""
+        after, entry = _merge(
+            _packet(),
+            _check("leaf.shape"),
+            _result(
+                "triangular",
+                subject_match="unclear",
+                attachment="confirmed_attached",
+                reliability="low",
+            ),
+            vouched=self.SAID,
+        )
+        assert entry.effect is LedgerEffect.SUBJECT_UNCLEAR
+        assert after.observations == ()
+
+    @pytest.mark.parametrize(
+        ("reply", "effect", "left"),
+        [
+            (
+                {"attachment": "confirmed_attached"},
+                LedgerEffect.CONFIRMED,
+                AttachmentStatus.CONFIRMED_ATTACHED,
+            ),
+            (
+                {"attachment": "confirmed_detached"},
+                LedgerEffect.OWNERSHIP_LOWERED,
+                AttachmentStatus.USER_ATTESTED,
+            ),
+            (
+                {"attachment": "unknown"},
+                LedgerEffect.OWNERSHIP_LOWERED,
+                AttachmentStatus.USER_ATTESTED,
+            ),
+            (
+                {"attachment": "confirmed_attached", "subject_match": "other"},
+                LedgerEffect.OWNERSHIP_LOWERED,
+                AttachmentStatus.USER_ATTESTED,
+            ),
+        ],
+    )
+    def test_a_leaf_seen_on_the_tree_falls_to_their_word_and_no_lower(self, reply, effect, left):
+        attached = self.LEAF.model_copy(update={"attachment": AttachmentStatus.CONFIRMED_ATTACHED})
+        after, entry = _merge(
+            _packet(attached),
+            _check("leaf.shape", rechecks="obs-1"),
+            _result("triangular", **reply),
+            vouched=self.SAID,
+        )
+        assert entry.effect is effect
+        assert [o.attachment for o in after.observations] == [left]
+        assert positive_observations_for(after, "tree") == after.observations
+
+    def test_a_leaf_both_looks_saw_on_the_tree_does_not_need_their_word(self):
+        before = _seen(
+            feature="leaf.type", value="compound", attachment=AttachmentStatus.CONFIRMED_ATTACHED
+        )
+        closer = _result("compound_pinnate", attachment="confirmed_attached")
+        check = _check("leaf.type", rechecks="obs-1")
+        after, entry = _merge(_packet(before), check, closer, vouched=self.SAID)
+        assert entry.effect is LedgerEffect.REFINED
+        assert (after, entry) == _merge(_packet(before), check, closer)
+
+    @pytest.mark.parametrize(
+        ("earlier", "value", "seen", "left"),
+        [
+            # Their word does not carry a doubtful reading, so nothing holds this one up.
+            (
+                {"attachment": AttachmentStatus.CONFIRMED_ATTACHED, "reliability": "low"},
+                "compound",
+                "confirmed_detached",
+                AttachmentStatus.CONFIRMED_DETACHED,
+            ),
+            # And a second look raises nothing the first could not place or make out, whether
+            # it reads the same or closer.
+            ({"attachment": AttachmentStatus.UNKNOWN}, "compound", "confirmed_attached", None),
+            ({"reliability": "low"}, "compound", "confirmed_attached", None),
+            ({}, "compound_pinnate", "confirmed_detached", None),
+        ],
+    )
+    def test_it_repairs_no_doubt_about_a_reading(self, earlier, value, seen, left):
+        detached = {"attachment": AttachmentStatus.CONFIRMED_DETACHED, **earlier}
+        before = _seen(feature="leaf.type", value="compound", **detached)
+        after, _ = _merge(
+            _packet(before),
+            _check("leaf.type", rechecks="obs-1"),
+            _result(value, attachment=seen),
+            vouched=self.SAID,
+        )
+        assert after.observations[0].attachment is (left or before.attachment)
+        assert positive_observations_for(after, "tree") == ()
+
+    def test_a_closer_reading_of_a_credited_part_is_credited_too(self):
+        before = _seen(
+            feature="leaf.type", value="compound", attachment=AttachmentStatus.USER_ATTESTED
+        )
+        after, entry = _merge(
+            _packet(before),
+            _check("leaf.type", rechecks="obs-1"),
+            _result("compound_pinnate", attachment="confirmed_detached"),
+            vouched=self.SAID,
+        )
+        assert entry.effect is LedgerEffect.REFINED
+        assert after.observations[0] == before
+        assert observation_trust(after.observations[1]) is EvidenceTrust.CAPPED_POSITIVE
+
+    def test_it_does_not_settle_a_dispute_when_a_look_reads_closer(self):
+        leaf = self.LEAF.model_copy(update={"feature": "leaf.type", "value": "compound"})
+        check = _check("leaf.type", rechecks="obs-1")
+        disputed, entry = _merge(
+            _packet(leaf),
+            check,
+            _result("simple", attachment="confirmed_detached"),
+            vouched=self.SAID,
+        )
+        assert entry.effect is LedgerEffect.CONTESTED
+        after = merge_results(
+            disputed,
+            (check,),
+            {"c1": _result("compound_pinnate", attachment="confirmed_detached")},
+            vocabulary=VOCABULARY,
+            round_index=2,
+            vouched=self.SAID,
+        )
+        assert after.entries[0].effect is LedgerEffect.CONFIRMED
+        assert after.evidence == disputed
+        assert positive_observations_for(after.evidence, "tree") == ()
+
+    def test_a_failed_reading_a_look_names_is_theirs_once_it_is_made_out(self):
+        failed = self.LEAF.model_copy(
+            update={"value": "not_resolvable", "attachment": AttachmentStatus.UNKNOWN}
+        )
+        after, entry = _merge(
+            _packet(failed),
+            _check("leaf.shape", rechecks="obs-1"),
+            _result("triangular", subject_match="unclear", attachment="confirmed_detached"),
+            vouched=self.SAID,
+        )
+        assert (entry.effect, entry.rechecked_id) == (LedgerEffect.ADDED, "obs-1")
+        (counted,) = positive_observations_for(after, "tree")
+        assert observation_trust(counted) is EvidenceTrust.CAPPED_POSITIVE
+
+    @pytest.mark.parametrize(
+        "read_before",
+        [
+            _in_the_hand("compound", "leaf.type"),
+            # An earlier look's, which was not credited because the tree had its reading.
+            _in_the_hand(
+                "compound",
+                "leaf.type",
+                attachment=AttachmentStatus.CONFIRMED_ATTACHED,
+                reliability="high",
+            ),
+        ],
+    )
+    @pytest.mark.parametrize("attachment", ["confirmed_detached", "confirmed_attached"])
+    def test_a_loose_part_read_again_stays_where_it_was_filed(self, read_before, attachment):
+        packet = _packet(read_before)
+        check = _check("leaf.type", subject_id="in_the_hand", rechecks="obs-3")
+        reply = _result("compound_pinnate", attachment=attachment)
+        after, entry = _merge(packet, check, reply, vouched=self.SAID)
+        assert (after, entry) == _merge(packet, check, reply)
+        assert {o.subject_id for o in after.observations} == {"in_the_hand"}
+
+    def test_a_reading_two_looks_disagree_about_is_not_called_theirs(self):
+        """It supports nothing, and the answer lists what their word supports."""
+        after, entry = _merge(
+            _packet(self.LEAF),
+            _check("leaf.shape", rechecks="obs-1"),
+            _result("ovate", attachment="confirmed_detached"),
+            vouched=self.SAID,
+        )
+        assert entry.effect is LedgerEffect.CONTESTED
+        assert after.observations[1].attachment is AttachmentStatus.CONFIRMED_DETACHED
+        assert positive_observations_for(after, "tree") == ()
 
     @pytest.mark.parametrize(
         ("feature", "match", "effect"),
@@ -484,7 +760,9 @@ class TestWhatTheUploaderVouchedFor:
     )
     def test_it_does_not_cover_what_the_look_placed_elsewhere(self, feature, match, effect):
         before = _packet(self.LEAF)
-        after, entry = _merge(before, _check(feature), _result("x", subject_match=match))
+        after, entry = _merge(
+            before, _check(feature), _result("x", subject_match=match), vouched=self.SAID
+        )
         assert entry.effect is effect
         assert after == before
 
