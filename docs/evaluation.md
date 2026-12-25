@@ -684,6 +684,11 @@ and nobody proposed, telling features unread on an organ in view, names resting 
 photograph of several, and readings that cannot describe one tree. When a trace has an
 investigation, it also counts what the looks did. `--json-out` lists the items per record.
 
+A name rests on the distinguishing readings of the cards it came from: the ones the review
+ranked if the verdict was taken from a review, the admitted candidates if not. A species card
+counts for its genus and family too, so `acer` named from two maples, each told on a photograph
+of its own, rests on two.
+
 The counts describe runs, not answers. A loss is not an error, a record without one can be
 wrong, and a lower count after a change does not show a better answer. Use it to choose what
 to look into, and labelled held-out runs to decide.

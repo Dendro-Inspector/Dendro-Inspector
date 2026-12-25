@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import json
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import asdict, dataclass
 from itertools import pairwise
 from pathlib import Path
@@ -41,10 +41,11 @@ from dendro_inspector.knowledge.candidate_validation import validate_candidate_s
 from dendro_inspector.knowledge.differential import build_board
 from dendro_inspector.knowledge.evidence_hierarchy import positive_observations_for
 from dendro_inspector.knowledge.loader import KnowledgeBase
+from dendro_inspector.knowledge.taxon_cards import diagnostic_combination_for, match_card
 from dendro_inspector.observability.evidence_history import EvidenceRevision
 from dendro_inspector.schemas.candidates import CandidateSet
 from dendro_inspector.schemas.evidence import EvidencePacket, is_positive_reading
-from dendro_inspector.schemas.investigation import HypothesisStatus, HypothesisView
+from dendro_inspector.schemas.investigation import HypothesisStatus
 
 
 @dataclass(frozen=True, slots=True)
@@ -106,30 +107,57 @@ def _lost_in_corrections(
     return tuple(readings), tuple(photographs)
 
 
-def _hypotheses_behind(
-    name: str | None, hypotheses: Iterable[HypothesisView], knowledge: KnowledgeBase
-) -> list[HypothesisView]:
-    """The hypotheses that carried one subject's name, of those with a distinguishing reading.
+def _review_rankings(trace: Mapping[str, Any]) -> dict[str, tuple[str, ...]]:
+    """By subject, the ranking of the review a verdict was taken from, where one was."""
+    decisive = {
+        (row.get("rerank_finding") or {}).get("finding_ref")
+        for row in trace.get("decision_derivations") or ()
+        if row.get("rerank_source") in ("internal", "arbiter")
+    } - {None}
+    return {
+        row["subject_id"]: tuple(row["ranking"])
+        for review_round in trace.get("review_rounds") or ()
+        for row in review_round.get("reranks") or ()
+        if row.get("finding_ref") in decisive
+    }
+
+
+def _readings_behind(
+    name: str | None,
+    subject_id: str,
+    standing: Mapping[str, HypothesisStatus],
+    packet: EvidencePacket,
+    knowledge: KnowledgeBase,
+) -> set[str]:
+    """The distinguishing readings of the cards that carried one subject's name.
 
     A verdict is often broader than the card that led to it, so a card stands behind every name
     it declares: its own, its genus and its family. The admitted ones count together, for what
     tells a species tells its genus. With none of them, the run went by the name's own card,
-    which a review can bring in, or by a proposal that today's cards refuse. Any other card is
-    left out: the generator did not propose it.
+    which a review can bring in without an old trace saying so, or by a proposal that today's
+    cards refuse. Any other card is left out: the generator did not propose it.
     """
-    telling = []
-    for view in hypotheses:
-        if not view.distinguishing_evidence_ids:
+    telling: dict[str, tuple[str, ...]] = {}
+    for taxon in standing:
+        card = knowledge.try_taxon(taxon)
+        if card is None:
             continue
-        card = knowledge.taxon(view.taxon)
         identities = (card.native_identity, *card.broader_identities)
-        if any(identity.taxon_id == name for identity in identities):
-            telling.append(view)
-    return (
-        [view for view in telling if view.status is HypothesisStatus.ADMITTED]
-        or [view for view in telling if view.taxon == name]
-        or [view for view in telling if view.status is HypothesisStatus.NOT_ADMITTED]
+        if all(identity.taxon_id != name for identity in identities):
+            continue
+        readings = match_card(card, packet, subject_id).strong_hits
+        if not readings:
+            # Readings a card calls shared one by one can still name it together.
+            combined = diagnostic_combination_for(card, packet, subject_id)
+            readings = combined.evidence_ids if combined is not None else ()
+        if readings:
+            telling[taxon] = readings
+    behind = (
+        [taxon for taxon in telling if standing[taxon] is HypothesisStatus.ADMITTED]
+        or [taxon for taxon in telling if taxon == name]
+        or [taxon for taxon in telling if standing[taxon] is HypothesisStatus.NOT_ADMITTED]
     )
+    return {reading for taxon in behind for reading in telling[taxon]}
 
 
 def audit_record(record: StoredRecord, knowledge: KnowledgeBase) -> LossReport:
@@ -153,15 +181,15 @@ def audit_record(record: StoredRecord, knowledge: KnowledgeBase) -> LossReport:
     }
     image_of = {row.observation_id: row.image_id for row in packet.observations}
     several = len(submitted if submitted is not None else set(image_of.values()) - {None}) > 1
+    rankings = _review_rankings(record.trace)
     from_one = []
     for subject, taxon in taxon_of.items():
-        views = [view for view in board.hypotheses if view.subject_id == subject]
-        images = {
-            image_of.get(item)
-            for view in _hypotheses_behind(taxon, views, knowledge)
-            for item in view.distinguishing_evidence_ids
-        }
-        if several and len(images - {None}) == 1:
+        standing = {v.taxon: v.status for v in board.hypotheses if v.subject_id == subject}
+        if subject in rankings:
+            # The verdict was taken from this ranking, so no other card carried the name.
+            standing = dict.fromkeys(rankings[subject], HypothesisStatus.ADMITTED)
+        behind = _readings_behind(taxon, subject, standing, packet, knowledge)
+        if several and len({image_of.get(reading) for reading in behind} - {None}) == 1:
             from_one.append(subject)
 
     def hypotheses(status: HypothesisStatus) -> tuple[str, ...]:

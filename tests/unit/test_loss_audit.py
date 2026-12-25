@@ -12,8 +12,10 @@ from dendro_inspector.cli import app
 from dendro_inspector.evaluation.loss_audit import audit_paths, summarise
 from dendro_inspector.knowledge.differential import MAX_QUESTIONS_PER_SUBJECT
 from dendro_inspector.knowledge.evidence_hierarchy import family_of
+from dendro_inspector.observability.events import RerankRecord, ReviewRoundRecord
 from dendro_inspector.observability.evidence_history import packet_digest
 from dendro_inspector.schemas.candidates import CandidateProposal
+from dendro_inspector.schemas.decisions import DecisionDerivation, FindingReference
 from dendro_inspector.schemas.evidence import EvidencePacket
 
 
@@ -31,8 +33,9 @@ def _seen(observation_id, feature, value, image_id, **more):
     }
 
 
+ATTACHED = "confirmed_attached"
 SMOOTH = _seen("obs-1", "bark.texture", "smooth_grey", "p1")
-LEAF = _seen("obs-2", "leaf.type", "broadleaf_simple", "p2", attachment="confirmed_attached")
+LEAF = _seen("obs-2", "leaf.type", "broadleaf_simple", "p2", attachment=ATTACHED)
 
 
 def _packet(*observations) -> EvidencePacket:
@@ -75,9 +78,44 @@ def _revision(index, packet, *, taxa=("fagus",), origin="extraction", photograph
     }
 
 
+def _reviewed(*rounds, source="internal"):
+    """The trace of a run whose reviews ranked these taxa, a round each. The last one decided."""
+    refs = [f"internal-{number}/1-confusion/1" for number in range(1, len(rounds) + 1)]
+    finding = FindingReference(
+        stage="internal",
+        reviewer="confusion",
+        finding_id="f1",
+        finding_ref=refs[-1],
+        origin="model",
+        category="confusable_taxon",
+    )
+    decided = DecisionDerivation.terminal("tree").model_copy(
+        update={"rerank_source": source, "rerank_finding_id": "f1", "rerank_finding": finding}
+    )
+    return {
+        "decision_derivations": [decided.model_dump(mode="json")],
+        "review_rounds": [
+            ReviewRoundRecord(
+                stage="internal",
+                round=number,
+                reranks=(
+                    RerankRecord(
+                        reviewer="confusion",
+                        subject_id="tree",
+                        finding_id="f1",
+                        finding_ref=ref,
+                        ranking=taxa,
+                    ),
+                ),
+            ).model_dump(mode="json")
+            for number, (ref, taxa) in enumerate(zip(refs, rounds, strict=True), start=1)
+        ],
+    }
+
+
 @pytest.fixture
 def audit(tmp_path: Path, knowledge):
-    def _audit(*history, taxon=None, investigations=()):
+    def _audit(*history, taxon=None, investigations=(), reviews=None):
         decision = {"subject_id": "tree", "selected_taxon": taxon}
         record = {
             "case_id": "stored",
@@ -87,6 +125,7 @@ def audit(tmp_path: Path, knowledge):
                     "evidence_observations": [],
                     "evidence_history": list(history),
                     "investigations": list(investigations),
+                    **(reviews or {}),
                 },
             },
         }
@@ -141,7 +180,7 @@ def test_every_open_feature_in_view_is_counted_however_many_there_are(audit, kno
         LEAF,
         _seen("obs-3", "trunk.form", "not_resolvable", "p1"),
         _seen("obs-4", "lenticels.shape", "not_resolvable", "p1"),
-        _seen("obs-5", "fruit.type", "not_resolvable", "p2", attachment="confirmed_attached"),
+        _seen("obs-5", "fruit.type", "not_resolvable", "p2", attachment=ATTACHED),
     )
     organs = {family_of(row["feature"]) for row in in_view}
     telling = {
@@ -178,7 +217,7 @@ OPPOSITE = ("leaf.arrangement", "opposite")
 def _maple(*readings, proposed):
     """A run on ``(photograph, reading)`` leaves. Every candidate cites the first of them."""
     leaves = (
-        _seen(f"obs-{index}", feature, value, photograph, attachment="confirmed_attached")
+        _seen(f"obs-{index}", feature, value, photograph, attachment=ATTACHED)
         for index, (photograph, (feature, value)) in enumerate(readings, start=1)
     )
     return _revision(1, _packet(*leaves), taxa=proposed)
@@ -220,6 +259,45 @@ def test_a_name_a_review_brought_in_rests_on_its_own_card(audit):
         report = audit(history, taxon="acer")
         assert "tree:acer" in report.opened_and_not_proposed
         assert report.named_from_one_photograph == ("tree",)
+
+
+def test_a_name_taken_from_a_review_rests_on_the_cards_that_review_ranked(audit):
+    # The generator's silver maple shows on p1. The genus the review put first is on both.
+    leaves = (("p1", CUT), ("p1", LOBED), ("p2", LOBED), ("p2", OPPOSITE))
+    genus = _maple(*leaves, proposed=(SILVER,))
+    assert audit(genus, taxon="acer").named_from_one_photograph == ("tree",)
+    by_review = audit(genus, taxon="acer", reviews=_reviewed(("acer", SILVER)))
+    assert by_review.named_from_one_photograph == ()
+
+    # The review brought in the sycamore maple, told on p2. The genus card is opened by both.
+    leaves = (("p1", OPPOSITE), ("p1", LOBED), ("p2", LOBED), ("p2", FIVE_LOBED))
+    species = _maple(*leaves, proposed=(SILVER,))
+    assert audit(species, taxon="acer").named_from_one_photograph == ()
+    by_review = audit(species, taxon="acer", reviews=_reviewed((SYCAMORE, SILVER)))
+    assert "tree:acer" in by_review.opened_and_not_proposed
+    assert by_review.named_from_one_photograph == ("tree",)
+
+
+def test_only_the_ranking_the_verdict_was_taken_from_carries_the_name(audit):
+    leaves = (("p1", CUT), ("p1", LOBED), ("p2", LOBED), ("p2", OPPOSITE))
+    history = _maple(*leaves, proposed=(SILVER,))
+    earlier = audit(history, taxon="acer", reviews=_reviewed(("acer",), (SILVER,)))
+    withheld = audit(history, taxon="acer", reviews=_reviewed(("acer",), source="withheld"))
+    for report in (earlier, withheld):
+        assert report.named_from_one_photograph == ("tree",)
+
+
+def test_a_card_named_on_a_combination_rests_on_every_reading_of_it(audit):
+    """Neither reading distinguishes a poplar alone, and the card names one on the two together."""
+    bark = _seen("obs-1", "bark.pattern", "grey_green_smooth_young", "p1")
+    pores = _seen("obs-2", "lenticels.shape", "diamond", "p1")
+    white = _seen("obs-3", "leaf.underside", "white_tomentose", "p1", attachment=ATTACHED)
+    trunk = _seen("obs-4", "trunk.form", "massive", "p2")
+    poplars = ("populus", "populus_alba")
+    beside = _revision(1, _packet(bark, pores, trunk), taxa=("populus",))
+    apart = _revision(1, _packet(bark, {**pores, "image_id": "p2"}, white), taxa=poplars)
+    assert audit(beside, taxon="populus").named_from_one_photograph == ("tree",)
+    assert audit(apart, taxon="populus").named_from_one_photograph == ()
 
 
 def test_a_card_refused_today_carries_a_name_only_when_no_other_can(audit):
