@@ -25,14 +25,17 @@ The rules are asymmetric on purpose, because the second look is at the same phot
   uploader has said whose part a photograph shows, no look takes that away: they were there,
   and a close view of a leaf in a hand cannot show the tree it came from. Their word also
   covers what a look is the first to make out there. It covers parts only, and nothing new
-  is added that the look placed on another tree.
+  is added that the look placed on another tree;
+* the tree and its loose part are one witness in a photograph, whichever is asked about. What
+  one look read of the part, a look under its other name repeats or disputes. What a look sees
+  on the tree itself needs nobody's word.
 
 Pure functions over contracts. No taxon, card or model is consulted.
 """
 
 from __future__ import annotations
 
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from types import MappingProxyType
 
@@ -226,33 +229,89 @@ def _credited(reading: Observation, tree: str) -> Observation:
     )
 
 
-def _first_vouched_look(
-    fresh: Observation,
+def _on_their_word(
     tree: str,
-    check: EvidenceCheck,
-    readings: Collection[Observation],
+    fresh: Observation,
+    result: CheckResult,
+    named: Observation | None,
+    readings: Iterable[Observation],
     vouched: Mapping[tuple[str, str], str],
     vocabulary: ValueVocabulary,
-) -> Observation:
-    """A first look at a part the uploader said is this tree's.
+    *,
+    recorded: Collection[str],
+    foreign: bool,
+) -> tuple[Observation, CheckResult, Observation | None]:
+    """A look at a part the uploader said is ``tree``'s: the reading, the reply, what it repeats.
 
-    The tree and its loose part are one witness in a photograph, whichever is asked about.
-    The tree gets no second reading of a feature from it, and none that contradicts what was
-    read of the part: that is a disagreement, and it supports nothing. What such a look read
-    of the part stays the part's own.
+    The tree and its loose parts are one witness in a photograph. So the look is a second one at
+    the reading the tree was credited with, whether or not it says so, and at one nobody could
+    vouch for where it says something else. Otherwise it is the first to make the part out, and
+    the tree is credited with it unless a reading of its own was on record before this round.
+
+    Whose the part is they have said, so a look that cannot tell counts too, if it saw enough to
+    be credited. Not about a reading that never rested on their word, and not where the
+    photograph also shows a part that is not theirs (``foreign``: a look found one): they did
+    not say which of them the look has seen.
     """
-    answered = any(
-        other.subject_id == tree
-        or (
-            vouched.get((other.subject_id, check.image_id)) == tree
-            and not vocabulary.compatible(check.feature, fresh.value, other.value)
-        )
+    if result.subject_match is SubjectMatch.OTHER:
+        return fresh, result, named
+    parts = [
+        other
         for other in readings
-        if (other.image_id, other.feature) == (check.image_id, check.feature) and _was_read(other)
+        if other.image_id == fresh.image_id
+        and requires_attachment(other.feature)
+        and _was_read(other)
+    ]
+    theirs = [o for o in parts if vouched.get((o.subject_id, fresh.image_id or "")) == tree]
+    here = [other for other in theirs if other.feature == fresh.feature]
+    earlier = named
+    if named is None or named.subject_id != tree:
+        attested = (o for o in here if o.attachment is AttachmentStatus.USER_ATTESTED)
+        earlier = next(attested, named)
+    if result.subject_match is SubjectMatch.UNCLEAR:
+        on_its_own = (
+            earlier is not None
+            and earlier.subject_id == tree
+            and earlier.attachment is not AttachmentStatus.USER_ATTESTED
+        )
+        if on_its_own or foreign or len(theirs) < len(parts) or not _creditable(fresh):
+            return fresh, result, earlier
+        result = result.model_copy(update={"subject_match": SubjectMatch.SAME})
+    if earlier is None and result.outcome is CheckOutcome.READ:
+        own = [o for o in here if o.subject_id == tree and o.observation_id in recorded]
+        disputed = (
+            other
+            for other in here
+            if other not in own
+            and not vocabulary.compatible(other.feature, fresh.value, other.value)
+        )
+        earlier = next(disputed, None)
+        if earlier is None and not own:
+            fresh = _credited(fresh, tree)
+    return fresh, result, earlier
+
+
+def photographs_with_foreign_parts(
+    checks: Iterable[EvidenceCheck],
+    results: Mapping[str, CheckResult],
+    vouched: Mapping[tuple[str, str], str],
+) -> frozenset[str]:
+    """Where a look found a part that the uploader's word is not about.
+
+    It was asked about as theirs and is something else's, or it is somebody else's and was read.
+    """
+    return frozenset(
+        check.image_id
+        for check in checks
+        if requires_attachment(check.feature)
+        and (result := results.get(check.check_id)) is not None
+        and (
+            result.subject_match is SubjectMatch.OTHER
+            if (check.subject_id, check.image_id) in vouched
+            else result.subject_match is SubjectMatch.SAME
+            and _as_read(result, None).outcome is CheckOutcome.READ
+        )
     )
-    if not answered:
-        return _credited(fresh, tree)
-    return _disarmed(fresh) if fresh.subject_id == tree else fresh
 
 
 def _disarmed(observation: Observation) -> Observation:
@@ -343,6 +402,7 @@ def _recheck(
     if (
         _narrower(vocabulary, earlier.feature, fresh.value, earlier.value)
         and observation_trust(fresh) <= observation_trust(earlier)
+        and (not attested or _creditable(fresh))
         and all(vocabulary.compatible(earlier.feature, fresh.value, other) for other in elsewhere)
     ):
         return LedgerEffect.REFINED, earlier, fresh
@@ -372,6 +432,7 @@ def merge_results(
     round_index: int,
     closed: Mapping[str, Collection[str]] = MappingProxyType({}),
     vouched: Mapping[tuple[str, str], str] = MappingProxyType({}),
+    foreign_parts: Collection[str] = (),
 ) -> LedgerOutcome:
     """Account for every accepted check and return the packet it leaves.
 
@@ -385,26 +446,41 @@ def merge_results(
 
     ``vouched`` holds whose the parts in a photograph are by the uploader's word: from the
     subject asked about and the photograph to their tree. A new reading they cover is filed
-    under that tree, and its entry keeps the subject that was asked about.
+    under that tree, and its entry keeps the subject that was asked about. ``foreign_parts``
+    names the photographs in which an earlier look found a part of something else: see
+    :func:`photographs_with_foreign_parts`.
     """
-    observations = {
-        observation.observation_id: observation for observation in evidence.observations
-    }
+    readings = {observation.observation_id: observation for observation in evidence.observations}
+    recorded = frozenset(readings)
     # Observations and inferences are cited by the same kind of id.
-    taken = {*observations, *(inference.inference_id for inference in evidence.inferences)}
-    added: list[Observation] = []
-    objections: list[Observation] = []
+    taken = {*recorded, *(inference.inference_id for inference in evidence.inferences)}
+    replies = {
+        check.check_id: _as_read(results[check.check_id], closed.get(check.feature))
+        for check in checks
+        if check.check_id in results
+    }
+    foreign = {*foreign_parts, *photographs_with_foreign_parts(checks, results, vouched)}
+    # What a look sees on the tree itself needs nobody's word, and leaves it nothing to add.
+    on_the_tree = {
+        (check.subject_id, check.image_id, check.feature)
+        for check in checks
+        if (reply := replies.get(check.check_id)) is not None
+        and reply.outcome is CheckOutcome.READ
+        and reply.visibility is not Visibility.OBSCURED
+        and reply.subject_match is SubjectMatch.SAME
+        and reply.attachment is AttachmentStatus.CONFIRMED_ATTACHED
+    }
+    objections: dict[str, Observation] = {}
     entries: list[LedgerEntry] = []
     for index, check in enumerate(checks, start=1):
-        named = observations.get(check.rechecks) if check.rechecks is not None else None
+        named = readings.get(check.rechecks) if check.rechecks is not None else None
         # A failed reading is nothing to read again: a look that names one is a first look.
         earlier = named if named is not None and _was_read(named) else None
-        result = results.get(check.check_id)
+        result = replies.get(check.check_id)
         new: Observation | None = None
         if result is None:
             effect = LedgerEffect.NOT_RETURNED
         else:
-            result = _as_read(result, closed.get(check.feature))
             fresh = _observation(check, result, _free_id(round_index, index, taken))
             # The uploader vouches for the parts in a photograph, never for a trunk behind them.
             tree = (
@@ -412,19 +488,29 @@ def merge_results(
                 if requires_attachment(check.feature)
                 else None
             )
-            if tree is not None and earlier is None:
-                readings = (*observations.values(), *added)
-                fresh = _first_vouched_look(fresh, tree, check, readings, vouched, vocabulary)
+            if tree is not None and (tree, check.image_id, check.feature) not in on_the_tree:
+                fresh, result, earlier = _on_their_word(
+                    tree,
+                    fresh,
+                    result,
+                    earlier,
+                    readings.values(),
+                    vouched,
+                    vocabulary,
+                    recorded=recorded,
+                    foreign=check.image_id in foreign,
+                )
             if earlier is not None:
-                effect, observations[earlier.observation_id], new = _recheck(
+                effect, readings[earlier.observation_id], new = _recheck(
                     earlier,
                     fresh,
                     result,
                     vocabulary,
                     elsewhere=tuple(
                         other.value
-                        for other in observations.values()
-                        if other.observation_id != earlier.observation_id
+                        for other in readings.values()
+                        if other.observation_id in recorded
+                        and other.observation_id != earlier.observation_id
                         and other.subject_id == earlier.subject_id
                         and other.feature == earlier.feature
                         and other.image_id == earlier.image_id
@@ -434,25 +520,24 @@ def merge_results(
                 )
             elif result.subject_match is SubjectMatch.OTHER:
                 effect = LedgerEffect.OTHER_SUBJECT
-            elif result.subject_match is SubjectMatch.UNCLEAR and (
-                tree is None or fresh.is_attached
-            ):
-                # The uploader's word answers whose it is, but not for a reading that would
-                # count on the look's own claim to have seen the part attached.
+            elif result.subject_match is SubjectMatch.UNCLEAR:
                 effect = LedgerEffect.SUBJECT_UNCLEAR
             elif result.outcome is not CheckOutcome.READ:
                 effect = LedgerEffect.NOT_RESOLVED
             else:
                 effect, new = LedgerEffect.ADDED, fresh
         if new is not None:
-            added.append(new)
+            readings[new.observation_id] = new
+        # A reading this round added has ruled nothing out yet.
         objects = (
             earlier is not None
-            and observations[earlier.observation_id] is not earlier
+            and earlier.observation_id in recorded
+            and readings[earlier.observation_id] is not earlier
             and observation_trust(earlier) is not EvidenceTrust.CONTEXT_ONLY
         )
         if earlier is not None and objects:
-            objections.append(earlier)
+            objections.setdefault(earlier.observation_id, earlier)
+        compared = earlier if earlier is not None else named
         entries.append(
             LedgerEntry(
                 check_id=check.check_id,
@@ -461,23 +546,23 @@ def merge_results(
                 image_id=check.image_id,
                 effect=effect,
                 observation_id=new.observation_id if new is not None else None,
-                rechecked_id=named.observation_id if named is not None else None,
-                earlier_value=named.value if named is not None else None,
+                rechecked_id=compared.observation_id if compared is not None else None,
+                earlier_value=compared.value if compared is not None else None,
                 value=result.value if result is not None else None,
                 still_objects=objects,
             )
         )
 
     payload = evidence.model_dump(mode="python")
-    payload["observations"] = (*observations.values(), *added)
-    read_now = {observation.feature for observation in added}
+    payload["observations"] = tuple(readings.values())
+    read_now = {row.feature for row_id, row in readings.items() if row_id not in recorded}
     payload["absent_features"] = tuple(
         feature for feature in evidence.absent_features if feature not in read_now
     )
     return LedgerOutcome(
         evidence=EvidencePacket.model_validate(payload),
         entries=tuple(entries),
-        objections=tuple(objections),
+        objections=tuple(objections.values()),
     )
 
 

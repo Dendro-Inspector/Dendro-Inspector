@@ -599,7 +599,14 @@ def _open_world_lines(decision: FinalDecision, locale: str) -> list[str]:
 def _contested_lines(
     decision: FinalDecision, state: GraphState | None, locale: str
 ) -> tuple[str, ...]:
-    """Readings two looks disagreed about: a reader comparing photographs should know."""
+    """Readings two looks disagreed about: a reader comparing photographs should know.
+
+    Told of the subject that was asked about and of the one the first reading counted for. The
+    uploader can have said that a loose part is this tree's.
+    """
+    if state is None or state.evidence is None:
+        return ()
+    own = {row.observation_id for row in state.evidence.observations_for(decision.subject_id)}
     return tuple(
         _CONTESTED_TEXT.get(locale, _CONTESTED_TEXT["en"]).format(
             image=entry.image_id,
@@ -612,10 +619,11 @@ def _contested_lines(
             if entry.still_objects
             else ""
         )
-        for record in (state.investigations if state is not None else ())
+        for record in state.investigations
         if record.applied
         for entry in record.ledger
-        if entry.effect is LedgerEffect.CONTESTED and entry.subject_id == decision.subject_id
+        if entry.effect is LedgerEffect.CONTESTED
+        and (entry.subject_id == decision.subject_id or entry.rechecked_id in own)
     )
 
 

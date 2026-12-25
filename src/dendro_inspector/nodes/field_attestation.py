@@ -42,7 +42,10 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 
-from dendro_inspector.knowledge.evidence_hierarchy import requires_attachment
+from dendro_inspector.knowledge.evidence_hierarchy import (
+    positive_observations_for,
+    requires_attachment,
+)
 from dendro_inspector.schemas.evidence import (
     AttachmentStatus,
     AttestationOutcome,
@@ -245,9 +248,9 @@ def attested_parts(
 
 
 def attested_evidence_ids(packet: EvidencePacket, subject_id: str) -> tuple[str, ...]:
-    """Observations credited to this subject on the uploader's word."""
+    """Observations counted for this subject on the uploader's word, disputed ones left out."""
     return tuple(
         observation.observation_id
-        for observation in packet.observations_for(subject_id)
+        for observation in positive_observations_for(packet, subject_id)
         if observation.attachment is AttachmentStatus.USER_ATTESTED
     )

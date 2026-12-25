@@ -643,13 +643,16 @@ def _trunk_and_a_loose_part(*read_of_the_part):
     )
 
 
-def _a_look_at_the_fruit(*read_before, asked_of="in_the_hand", subject_match="unclear"):
-    """A close view of a fruit in a hand: clear, and nothing in it shows whose it is."""
+#: A close view of a fruit in a hand: clear, and nothing in it shows whose it is.
+IN_A_HAND = {"subject_match": "unclear", "attachment": "confirmed_detached"}
+
+
+def _a_look_at_the_fruit(*read_before, asked_of="in_the_hand", **seen):
     return Models(
         evidence_extractor=_trunk_and_a_loose_part(*read_before),
         candidate_generator=[BEFORE, AFTER],
         investigator=[{"checks": [_check("fruit.type", "p2", subject_id=asked_of)]}, STOP],
-        evidence_probe=_read(FRUIT, subject_match=subject_match, attachment="confirmed_detached"),
+        evidence_probe=_read(FRUIT, **{**IN_A_HAND, **seen}),
     )
 
 
@@ -707,6 +710,76 @@ class TestAPartTheUploaderVouchedFor:
         assert _rounds(result)[0].ledger[0].effect is LedgerEffect.OTHER_SUBJECT
         assert self._of_the_tree(result)[0] not in NAMED
 
+    def test_what_a_look_sees_on_the_tree_itself_counts_as_it_would_without_their_word(
+        self, run, case, told
+    ):
+        on_the_tree = {"subject_match": "same", "attachment": "confirmed_attached"}
+        without, with_it = (
+            run(_a_look_at_the_fruit(asked_of="standing_tree", **on_the_tree), given=given)
+            for given in (case, told)
+        )
+        assert self._of_the_tree(with_it) == self._of_the_tree(without)
+        assert self._of_the_tree(with_it)[1] == "carpinus"
+
+    @pytest.mark.parametrize(
+        "asked_of", [("standing_tree", "in_the_hand"), ("in_the_hand", "standing_tree")]
+    )
+    def test_two_looks_that_disagree_about_it_name_no_tree(self, run, told, asked_of):
+        """The tree and its loose part are one witness, whichever of them is asked about."""
+        read = [
+            *_read(FRUIT, **IN_A_HAND)["results"],
+            *_read("winged_samara", check_id="c1-2", **IN_A_HAND)["results"],
+        ]
+        looks = [_check("fruit.type", "p2", subject_id=name, check_id=name) for name in asked_of]
+        models = Models(
+            evidence_extractor=_trunk_and_a_loose_part(),
+            candidate_generator=[BEFORE, AFTER],
+            investigator=[{"checks": looks}, STOP],
+            evidence_probe={"results": read},
+        )
+        result = run(models, given=told)
+        assert [entry.effect for entry in _rounds(result)[0].ledger] == [
+            LedgerEffect.ADDED,
+            LedgerEffect.CONTESTED,
+        ]
+        assert self._of_the_tree(result)[0] not in NAMED
+        assert result.response is not None
+        (said,) = (a.limitations for a in result.response.results if a.subject == "standing_tree")
+        assert any(f"({FRUIT} / winged_samara)" in line for line in said)
+        assert not any("on your word" in line for line in said)
+
+    def test_it_does_not_say_which_part_a_look_saw_beside_somebody_elses(self, run, told):
+        """The first round finds another tree's leaf there, and the second is told no more."""
+        models = Models(
+            evidence_extractor=_trunk_and_a_loose_part(),
+            candidate_generator=[BEFORE] * 2,
+            investigator=[
+                {
+                    "checks": [
+                        _check("leaf.shape", "p2", subject_id="in_the_hand"),
+                        _check("bark.colour", "p1", check_id="colour"),
+                    ]
+                },
+                {"checks": [_check("fruit.type", "p2")]},
+            ],
+            evidence_probe=[
+                {
+                    "results": [
+                        *_read("oval_serrate", **OTHER_TREE)["results"],
+                        *_read("grey", check_id="c1-2")["results"],
+                    ]
+                },
+                _read(FRUIT, check_id="c2-1", **IN_A_HAND),
+            ],
+        )
+        result = run(models, given=told)
+        assert [entry.effect for past in _rounds(result) for entry in past.ledger] == [
+            LedgerEffect.OTHER_SUBJECT,
+            LedgerEffect.ADDED,
+            LedgerEffect.SUBJECT_UNCLEAR,
+        ]
+        assert self._of_the_tree(result)[0] not in NAMED
+
     @pytest.mark.parametrize("trunk_on", [("p1",), ("p1", "p3")])
     def test_a_part_in_a_hand_is_not_what_the_tree_is_compared_with(self, run, told, trunk_on):
         """Two looks at it, and it would have more readings than the tree's other photograph."""
@@ -719,10 +792,9 @@ class TestAPartTheUploaderVouchedFor:
             _check("fruit.type", "p2", subject_id="in_the_hand"),
             _check("fruit.husk", "p2", subject_id="in_the_hand", check_id="husk"),
         ]
-        detached = {"subject_match": "unclear", "attachment": "confirmed_detached"}
         read = [
-            *_read(FRUIT, **detached)["results"],
-            *_read("green", check_id="c1-2", **detached)["results"],
+            *_read(FRUIT, **IN_A_HAND)["results"],
+            *_read("green", check_id="c1-2", **IN_A_HAND)["results"],
         ]
         models = Models(
             evidence_extractor=packet,

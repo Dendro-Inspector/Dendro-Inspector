@@ -335,7 +335,13 @@ class LedgerEntry(Contract):
     observation_id: Identifier | None = Field(
         default=None, description="The observation this look added, if it added one."
     )
-    rechecked_id: Identifier | None = None
+    rechecked_id: Identifier | None = Field(
+        default=None,
+        description=(
+            "The reading this look was compared with. The check may not have named it: a tree "
+            "and the loose part the uploader said is its own are one witness."
+        ),
+    )
     earlier_value: ValueToken | None = None
     value: ValueToken | None = None
     still_objects: bool = Field(

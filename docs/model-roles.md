@@ -473,7 +473,10 @@ must not be able to clear one by having the evidence against it read again. What
 the uploader vouched for is not taken away by a close view that cannot show the tree. Their
 word covers the parts in that photograph and not a trunk behind them, whether or not the
 extraction could read them: what a look makes out there counts for the tree they named, with
-the same cap.
+the same cap. The tree and its loose part are one witness, so two looks that disagree about
+it support nothing, whichever of the two was asked about. A part that a look sees on the tree
+itself counts as it would without their word. Where somebody else's part is in the photograph
+too, their word does not say whose part a look saw that could not tell.
 
 **What it can change for the worse.** Every look is another chance of a misreading, and a
 misread distinguishing feature can earn a wrong name that the released graph would have

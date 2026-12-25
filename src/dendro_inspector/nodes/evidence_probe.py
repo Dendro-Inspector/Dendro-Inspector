@@ -25,7 +25,10 @@ from dendro_inspector.config import InvestigationMode, Role
 from dendro_inspector.graph.executor import NodeContext
 from dendro_inspector.graph.state import GraphState
 from dendro_inspector.knowledge.blinding import names_a_taxon, names_to_withhold
-from dendro_inspector.knowledge.evidence_ledger import merge_results
+from dendro_inspector.knowledge.evidence_ledger import (
+    merge_results,
+    photographs_with_foreign_parts,
+)
 from dendro_inspector.knowledge.taxon_cards import card_value_vocabulary
 from dendro_inspector.nodes._support import case_image_inputs, locale_of
 from dendro_inspector.nodes.field_attestation import attested_parts
@@ -37,6 +40,7 @@ from dendro_inspector.providers.base import (
 )
 from dendro_inspector.schemas.evidence import AttachmentStatus, EvidencePacket
 from dendro_inspector.schemas.investigation import (
+    CheckResult,
     EvidenceCheck,
     FocusBox,
     InvestigationRecord,
@@ -175,6 +179,10 @@ def _vocabulary_context(ctx: NodeContext, checks: tuple[EvidenceCheck, ...]) -> 
     )
 
 
+def _by_check(report: ProbeReport) -> dict[str, CheckResult]:
+    return {result.check_id: result for result in report.results}
+
+
 def _reopened(evidence: EvidencePacket) -> dict[str, object]:
     """The changes that put new evidence in and drop what was derived from the old."""
     return {
@@ -223,14 +231,23 @@ async def run(state: GraphState, ctx: NodeContext) -> GraphState:
         stop = call_failed(error, ctx, node=NODE, case_id=state.case.case_id)
         return finish(record.model_copy(update={"stop_reason": stop}))
 
+    vouched = attested_parts(state.attestations, evidence)
     outcome = merge_results(
         evidence,
         record.accepted,
-        {result.check_id: result for result in report.results},
+        _by_check(report),
         vocabulary=ctx.knowledge.vocabulary(),
         round_index=record.round_index,
         closed=_closed_values(ctx),
-        vouched=attested_parts(state.attestations, evidence),
+        vouched=vouched,
+        foreign_parts={
+            image_id
+            for past in state.investigations
+            if past.report is not None
+            for image_id in photographs_with_foreign_parts(
+                past.accepted, _by_check(past.report), vouched
+            )
+        },
     )
     record = record.model_copy(
         update={"report": report, "ledger": outcome.entries, "close_ups": close_ups}
