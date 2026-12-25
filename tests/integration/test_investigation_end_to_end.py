@@ -26,6 +26,7 @@ from dendro_inspector.evaluation.trace_replay import (
     replay_gaps,
 )
 from dendro_inspector.graph.executor import run_graph
+from dendro_inspector.knowledge import evidence_ledger
 from dendro_inspector.knowledge.blinding import names_a_taxon, taxon_names
 from dendro_inspector.knowledge.candidate_validation import validate_candidate_set
 from dendro_inspector.knowledge.evidence_ledger import admit_checks
@@ -1275,6 +1276,24 @@ class TestReplay:
         assert again.investigations[0].ledger == _rounds(live)[0].ledger
         refuse(refused_now)
         with pytest.raises(ReplayUnavailableError, match="round 1 accepts other checks"):
+            self._as_recorded(record, config, repo_root)
+
+    def test_a_recorded_citation_is_not_read_as_one_of_something_else(
+        self, run, config, repo_root, monkeypatch
+    ):
+        """A look could once take the id of an inference, and the candidates cited it by that."""
+        taken = {"inference_id": "look-1-1", "claim": "smooth_bark", "derived_from": ["obs-1"]}
+        models = Models(
+            evidence_extractor={**PACKET, "inferences": [taken]},
+            investigator=[ASK_FOR_THE_TRUNK, STOP],
+            candidate_generator=[BEFORE, AFTER],
+            evidence_probe=_read("fluted_muscular"),
+        )
+        with monkeypatch.context() as then:
+            then.setattr(evidence_ledger, "_free_id", lambda *_: "look-1-1")
+            record = self._record(run(models))
+            self._as_recorded(record, config, repo_root)
+        with pytest.raises(ReplayUnavailableError, match="round 1 files a reading under another"):
             self._as_recorded(record, config, repo_root)
 
     def test_a_setting_that_changes_the_checks_is_named_with_the_reason(

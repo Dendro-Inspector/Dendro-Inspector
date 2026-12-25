@@ -55,10 +55,10 @@ What a trace does not carry is reconstructed conservatively and reported by
   evidence ledger can be measured. A round whose response was unusable was not recorded and
   makes the route unavailable, except in shadow mode, where no round follows it and no answer
   depends on it. So does a round in which today's code accepts other checks than the run did,
-  because a reading is filed under the number of its check and answers no other question.
-  ``neutral`` mode starts from the evidence the investigation left and answers for the
-  investigator with "nothing to check". A run recorded without an investigation cannot be
-  replayed with one: nobody made the looks.
+  because a reading is filed under the number of its check and answers no other question, or
+  gives a reading another id than the one it is cited by. ``neutral`` mode starts from the
+  evidence the investigation left and answers for the investigator with "nothing to check". A
+  run recorded without an investigation cannot be replayed with one: nobody made the looks.
 * Evidence an investigation left has no raw packet, so ``neutral`` mode hands the final
   ledger back as the extraction and does not apply the uploader's statements to it again. An
   extraction cannot carry what only code sets: a lowered reading that still rules a tree out,
@@ -717,17 +717,27 @@ def _require_recorded_checks(
     Checks are numbered in the order they are accepted, and a recorded reading knows its check
     by that number alone. Where today's code accepts one more or one fewer, a reading would
     answer a question it was not asked. The wording of a region may differ: it does not say
-    which question was asked.
+    which question was asked. The candidates and reviews that followed cite a new reading by
+    its id, so today's code has to give it the same one.
     """
 
     def looks(record: InvestigationRecord) -> tuple[object, ...]:
         return tuple((check.check_id, question_key(check)) for check in record.accepted)
+
+    def ids(record: InvestigationRecord) -> dict[str, str]:
+        return {row.check_id: row.observation_id for row in record.ledger if row.observation_id}
 
     for recorded, now in zip(investigations_from_trace(trace), replayed, strict=False):
         if looks(recorded) != looks(now):
             raise ReplayUnavailableError(
                 f"investigation: round {recorded.round_index} accepts other checks than the "
                 f"recorded readings answer{hint}"
+            )
+        then, today = ids(recorded), ids(now)
+        if any(then[check_id] != today[check_id] for check_id in then.keys() & today.keys()):
+            raise ReplayUnavailableError(
+                f"investigation: round {recorded.round_index} files a reading under another id "
+                "than the recorded candidates and reviews cite"
             )
 
 
@@ -980,7 +990,8 @@ async def replay(
     Raises :class:`ReplayUnavailableError` for legacy traces without recorded reviews,
     incomplete history, evidence a neutral replay cannot carry, a trace without the settings
     it was asked to replay under, a graph route that cannot consume the recorded responses,
-    or an investigation that accepts other checks than the recorded one.
+    or an investigation that accepts other checks than the recorded one or files their
+    readings under other ids.
     """
     from dendro_inspector.runner import run_case
 
