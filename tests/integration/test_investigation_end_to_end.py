@@ -28,8 +28,9 @@ from dendro_inspector.evaluation.trace_replay import (
 from dendro_inspector.graph.executor import run_graph
 from dendro_inspector.knowledge.blinding import names_a_taxon, taxon_names
 from dendro_inspector.knowledge.candidate_validation import validate_candidate_set
+from dendro_inspector.knowledge.evidence_ledger import admit_checks
 from dendro_inspector.knowledge.loader import KnowledgeBase
-from dendro_inspector.nodes import build_registry
+from dendro_inspector.nodes import build_registry, investigator
 from dendro_inspector.providers.base import (
     ImageInput,
     ProviderUnavailableError,
@@ -915,7 +916,7 @@ class TestReplayOfAShadowRound:
         limited = config.graph.model_copy(
             update={"investigation": InvestigationMode.SHADOW, "deadline_seconds": 600.0}
         )
-        with pytest.raises(ReplayUnavailableError, match=r"investigator.*graph\.deadline_seconds"):
+        with pytest.raises(ReplayUnavailableError, match=r"round 1.*graph\.deadline_seconds"):
             asyncio.run(
                 replay(
                     TestReplay._record(shadowed),
@@ -974,6 +975,121 @@ class TestReplay:
             )
         )
         assert state.decisions == live.state.decisions
+
+    def _as_recorded(self, record, config, repo_root):
+        return asyncio.run(
+            replay(record, config=config, root=repo_root, reviews="recorded", settings="recorded")
+        )
+
+    @pytest.mark.parametrize("lost", ["investigator", "evidence_probe"])
+    def test_a_round_that_lost_its_response_is_not_answered_by_the_next(
+        self, run, config, repo_root, lost
+    ):
+        # The first request and every repair of it, and then the round the correction brings.
+        broken = [StructuredOutputError("not JSON")] * (1 + REPAIRS)
+        looked = _read(None, check_id="c2-1", outcome="not_resolvable")
+        scripted = {
+            "investigator": [ASK_FOR_THE_TRUNK, ASK_FOR_THE_TRUNK],
+            "evidence_probe": looked,
+            lost: [*broken, ASK_FOR_THE_TRUNK if lost == "investigator" else looked],
+        }
+        live = run(Models(confidence_reviewer=[REREAD, CONTENT], **scripted))
+        assert [r.stop_reason for r in _rounds(live)] == [
+            StopReason.UNUSABLE_RESPONSE,
+            StopReason.NO_NEW_INFORMATION,
+        ]
+        record = self._record(live)
+        reason = "round 1 ended in unusable_response"
+        with pytest.raises(ReplayUnavailableError, match=reason):
+            self._as_recorded(record, config, repo_root)
+        assert any(reason in gap for gap in replay_gaps(record.trace, "recorded"))
+
+    def test_a_shadow_round_that_failed_is_reported_and_not_replayed(self, run, config, repo_root):
+        down = ProviderUnavailableError("connection refused")
+        live = run(Models(investigator=down), InvestigationMode.SHADOW)
+        with pytest.raises(ReplayUnavailableError, match="round 1 ended in provider_failed"):
+            self._as_recorded(self._record(live), config, repo_root)
+
+    @pytest.mark.parametrize(
+        ("refused_then", "readings", "refused_now"),
+        [
+            # The shape would be read as the density was, and the other way round.
+            ((), ["dense", "round"], ("crown.density",)),
+            (("crown.density",), ["round"], ()),
+            # Nobody looked, which is not a look that came back empty.
+            (("crown.density", "crown.shape"), [], ()),
+        ],
+    )
+    def test_a_reading_answers_only_the_check_it_was_made_for(
+        self, run, config, repo_root, monkeypatch, refused_then, readings, refused_now
+    ):
+        """Checks are numbered as they are accepted, so another rule renumbers them."""
+
+        def refuse(features):
+            def admit(checks, *args, **kwargs):
+                left = [check for check in checks if check.feature not in features]
+                return admit_checks(left, *args, **kwargs)
+
+            monkeypatch.setattr(investigator, "admit_checks", admit)
+
+        checks = [
+            _check(feature, check_id=feature.replace(".", "-"))
+            for feature in ("crown.density", "crown.shape")
+        ]
+        report = [
+            result
+            for index, value in enumerate(readings, start=1)
+            for result in _read(value, check_id=f"c1-{index}")["results"]
+        ]
+        refuse(refused_then)
+        live = run(
+            Models(
+                investigator=[{"checks": checks}, STOP],
+                candidate_generator=[BEFORE, AFTER],
+                evidence_probe={"results": report},
+            )
+        )
+        record = self._record(live)
+        again = self._as_recorded(record, config, repo_root)
+        assert again.investigations[0].ledger == _rounds(live)[0].ledger
+        refuse(refused_now)
+        with pytest.raises(ReplayUnavailableError, match="round 1 accepts other checks"):
+            self._as_recorded(record, config, repo_root)
+
+    def test_a_setting_that_changes_the_checks_is_named_with_the_reason(
+        self, run, config, repo_root
+    ):
+        checks = [_check("crown.density"), _check("crown.shape", check_id="crown")]
+        live = run(
+            Models(
+                investigator=[{"checks": checks}, STOP],
+                candidate_generator=[BEFORE, AFTER],
+                evidence_probe=_read("dense"),
+            )
+        )
+        fewer = config.graph.model_copy(
+            update={"investigation": InvestigationMode.ENABLED, "investigation_max_checks": 1}
+        )
+        reason = r"round 1 accepts other checks.*graph\.investigation_max_checks"
+        with pytest.raises(ReplayUnavailableError, match=reason):
+            asyncio.run(
+                replay(
+                    self._record(live),
+                    config=config.model_copy(update={"graph": fewer}),
+                    root=repo_root,
+                    reviews="recorded",
+                )
+            )
+
+    def test_a_region_worded_otherwise_is_still_the_same_look(self, live, config, repo_root):
+        record = self._record(live)
+        looks = record.trace["investigations"][1]
+        for check in (*looks["plan"]["checks"], *looks["accepted"]):
+            # Shown to the probe by the run, and withheld today.
+            check["region"] = "beside the hornbeam"
+        state = self._as_recorded(record, config, repo_root)
+        assert state.investigations[1].accepted[0].region is None
+        assert state.investigations[1].ledger == live.state.investigations[1].ledger
 
     @pytest.fixture
     def disputed(self, run):

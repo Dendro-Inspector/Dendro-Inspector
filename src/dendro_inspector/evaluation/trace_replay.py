@@ -53,7 +53,9 @@ What a trace does not carry is reconstructed conservatively and reported by
 * An investigation (trace schema 7) replays from its recorded plans and readings in
   ``recorded`` mode: code checks, merges and re-ranks them again, so a change to the
   evidence ledger can be measured. A round whose response was unusable was not recorded and
-  makes the route unavailable. ``neutral`` mode starts from the evidence the investigation
+  makes the route unavailable. So does a round in which today's code accepts other checks
+  than the run did, because a reading is filed under the number of its check and answers no
+  other question. ``neutral`` mode starts from the evidence the investigation
   left and answers for the investigator with "nothing to check". A run recorded without an
   investigation cannot be replayed with one: nobody made the looks.
 * Evidence an investigation left has no raw packet, so ``neutral`` mode hands the final
@@ -106,7 +108,9 @@ from dendro_inspector.config import (
     ProviderConfig,
     Role,
 )
+from dendro_inspector.graph.executor import partial_trace_of
 from dendro_inspector.knowledge.evidence_hierarchy import project_observation
+from dendro_inspector.knowledge.evidence_ledger import question_key
 from dendro_inspector.observability.events import LEGACY_TRACE_SCHEMA_VERSION
 from dendro_inspector.observability.evidence_history import EvidenceRevision
 from dendro_inspector.providers.base import GRAPH_RETRY_INDEX
@@ -126,7 +130,7 @@ from dendro_inspector.schemas.input import (
     ImageRef,
     PartAttestation,
 )
-from dendro_inspector.schemas.investigation import InvestigationRecord
+from dendro_inspector.schemas.investigation import InvestigationRecord, StopReason
 
 #: Subject-id words that name a kind. Checked in order; the first hit wins.
 _KIND_WORDS: tuple[tuple[str, SubjectKind], ...] = (
@@ -178,6 +182,9 @@ _REVIEW_KEYS = {
     "confidence": "reviewer:confidence_reviewer",
     "arbiter": "arbiter:arbiter",
 }
+
+#: How an investigation round ends when one of its calls left no response to record.
+_RESPONSE_LOST = frozenset({StopReason.UNUSABLE_RESPONSE, StopReason.PROVIDER_FAILED})
 
 #: How a replay answers for the reviewers; see the module docstring.
 ReviewReplay = Literal["neutral", "recorded"]
@@ -634,6 +641,12 @@ def _response_sequences(
             )
 
     for record in investigations_from_trace(trace):
+        if record.stop_reason in _RESPONSE_LOST:
+            # Left out, the next round's response would be read as this one's.
+            raise ReplayUnavailableError(
+                f"investigation: round {record.round_index} ended in {record.stop_reason} "
+                "and its response was not recorded"
+            )
         # The plan as returned, refused checks included: code refuses them again.
         if record.plan is not None:
             sequences["primary:investigator"].append(
@@ -692,6 +705,28 @@ def _response_sequences(
                 }
             )
     return sequences
+
+
+def _require_recorded_checks(
+    trace: Mapping[str, Any], replayed: Sequence[InvestigationRecord], hint: str
+) -> None:
+    """Refuse a replay that asked for other looks than the run made.
+
+    Checks are numbered in the order they are accepted, and a recorded reading knows its check
+    by that number alone. Where today's code accepts one more or one fewer, a reading would
+    answer a question it was not asked. The wording of a region may differ: it does not say
+    which question was asked.
+    """
+
+    def looks(record: InvestigationRecord) -> tuple[object, ...]:
+        return tuple((check.check_id, question_key(check)) for check in record.accepted)
+
+    for recorded, now in zip(investigations_from_trace(trace), replayed, strict=False):
+        if looks(recorded) != looks(now):
+            raise ReplayUnavailableError(
+                f"investigation: round {recorded.round_index} accepts other checks than the "
+                f"recorded readings answer{hint}"
+            )
 
 
 def _credited_without_statement(
@@ -942,12 +977,14 @@ async def replay(
 
     Raises :class:`ReplayUnavailableError` for legacy traces without recorded reviews,
     incomplete history, evidence a neutral replay cannot carry, a trace without the settings
-    it was asked to replay under, or a graph route that cannot consume the recorded responses.
+    it was asked to replay under, a graph route that cannot consume the recorded responses,
+    or an investigation that accepts other checks than the recorded one.
     """
     from dendro_inspector.runner import run_case
 
     if settings == "recorded":
         config = config_as_recorded(record.trace, config, graph_overrides)
+    hint = _settings_hint(record.trace, config) if settings == "configured" else ""
     fixture = fixture_from_trace(record.trace, reviews=reviews)
     with tempfile.TemporaryDirectory() as directory:
         fixtures = Path(directory)
@@ -964,9 +1001,11 @@ async def replay(
         except UnscriptedCallError as exc:
             if "response_sequences" not in fixture:
                 raise
-            hint = _settings_hint(record.trace, config) if settings == "configured" else ""
+            if (partial := partial_trace_of(exc)) is not None:
+                _require_recorded_checks(record.trace, partial.investigations, hint)
             raise ReplayUnavailableError(f"replay_route: {exc}{hint}") from exc
     if "response_sequences" in fixture:
+        _require_recorded_checks(record.trace, result.trace.investigations, hint)
         consumed = Counter(
             f"{call.role}:{call.node}"
             for event in result.trace.events
@@ -982,7 +1021,6 @@ async def replay(
         )
         for key, sequence in fixture["response_sequences"].items():
             if len(sequence) - consumed[key] > skipped[key]:
-                hint = _settings_hint(record.trace, config) if settings == "configured" else ""
                 raise ReplayUnavailableError(
                     f"replay_route: consumed {consumed[key]} of {len(sequence)} responses "
                     f"for {key}{hint}"

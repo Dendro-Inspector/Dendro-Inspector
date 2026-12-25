@@ -657,8 +657,11 @@ overfitting: the fixtures are synthetic and the case documents a rule rather tha
 
 A run made with an [investigation](model-roles.md#adaptive-investigation-experimental)
 enabled replays under `--settings recorded --reviews recorded`: the recorded plans and probe
-reports are checked and merged again by today's code, so a change to those rules shows up
-offline. A neutral replay starts from the evidence the investigation left and makes no look.
+reports are checked and merged again by today's code, so a change to the merging rules shows
+up offline. A recorded reading answers one check, so a record in which today's code accepts
+other checks than the run did is reported `replay_unavailable`. So is one in which a call of
+the investigation failed, in `shadow` too, because its response was not recorded.
+A neutral replay starts from the evidence the investigation left and makes no look.
 Traces recorded with it off cannot show what an investigation would have found. Nobody made
 the looks, and no replay can invent them.
 
