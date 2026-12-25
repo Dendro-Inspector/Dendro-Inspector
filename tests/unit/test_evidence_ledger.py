@@ -430,6 +430,24 @@ def test_every_card_is_ruled_out_after_a_disputed_look_exactly_as_before_it(know
     assert ruled_out > len(cards)
 
 
+def test_a_disputed_reading_does_not_answer_for_another(knowledge):
+    """Agreeing with a card is support, and that is what the second look took away."""
+    linden = knowledge.taxon("tilia")
+    readings = [
+        _seen(f"obs-{image}", "leaf.shape", value, image_id=image, attachment="confirmed_attached")
+        for image, value in (("p1", "oval_serrate"), ("p2", "cordate_serrate"))
+    ]
+    assert not match_card(linden, _packet(*readings), "tree").contradicts_own_card
+    disputed = [
+        reading.model_copy(
+            update={"visibility": Visibility.OBSCURED, "reliability": Reliability.LOW}
+        )
+        for reading in readings
+    ]
+    after = _packet(*disputed).with_objections(readings)
+    assert match_card(linden, after, "tree").self_contradiction_hits == ("obs-p1",)
+
+
 def _in_the_hand(value="triangular", feature="leaf.shape", **more):
     """What the extraction read of a loose part and a statement about it could not credit."""
     doubtful = {"attachment": AttachmentStatus.CONFIRMED_DETACHED, "reliability": "low"}

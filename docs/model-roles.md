@@ -461,7 +461,7 @@ question. It is `off` by default.
 | A declared narrower value | Added beside the general one if it counts for no more than that one does; otherwise nothing |
 | A different value | Both stay in the packet and neither supports anything; the answer says so |
 | The part is not attached, or it is another tree | The reading no longer supports anything, or counts on the uploader's word if they vouched for the part |
-| Either of these two, of a reading that ruled a tree out | That tree stays ruled out |
+| Either of these two, of a reading that ruled a tree out | That tree stays ruled out, whatever else is disputed |
 | It cannot tell, or cannot tell whose it is | Nothing, unless the uploader has said whose part it is |
 
 **What stays the same.** The board, the plan and a raised alternative are not evidence. A

@@ -410,16 +410,20 @@ def owed_combination(
 def contradicted_by(card: TaxonCard, evidence: EvidencePacket, subject_id: str) -> tuple[str, ...]:
     """:func:`self_contradiction_hits` for one subject, readings a look disputed included.
 
-    Asked of the trusted readings, and again with the disputed ones as they first stood. A
+    Asked of the trusted readings, and again with each disputed one as it first stood. A
     second look can take a reading's support away. It cannot clear a taxon the reading had
     ruled out, or a hypothesis could get rid of the evidence against it by asking again.
+
+    One disputed reading does not answer for another: agreement with the card is support, and
+    that is what the dispute took. A disputed trunk age still says which of its rules hold.
     """
     positive = positive_observations_for(evidence, subject_id)
-    hits = self_contradiction_hits(card, positive)
     held = evidence.objections_for(subject_id)
-    if held:
-        hits = tuple(dict.fromkeys((*hits, *self_contradiction_hits(card, (*positive, *held)))))
-    return hits
+    ages = tuple(o for o in held if o.feature == LIFE_STAGE_FEATURE)
+    judged = (positive, *((*positive, *ages, disputed) for disputed in held))
+    return tuple(
+        dict.fromkeys(hit for readings in judged for hit in self_contradiction_hits(card, readings))
+    )
 
 
 def match_card(
