@@ -46,6 +46,11 @@ Read with care:
   in 41 of the 45 unnamed records, so the number partly describes a few cards.
 - **Conflicts have three causes** that a count cannot separate: two trees under one subject,
   one trunk at two heights, and a misreading.
+- **Two rows come from an earlier version of the audit and were not counted again**, because the
+  runs are not in the repository. It listed at most ten unread features for a subject, so 449 and
+  the 41 are lower bounds; the 123 and 45 records are right, as features on a visible organ were
+  listed first. It also missed a name broader than its card, a maple answered as `acer` for
+  instance, so 48 and 51 do not cover those.
 
 Two more figures from the same records. 36 subject verdicts were held back because no
 distinguishing feature had been read. Reviewers asked for a new photograph about 370 times and
@@ -124,8 +129,8 @@ approval.
 
 1. **Offline**, done: `loss-audit` on recorded runs; tests with scripted models. Shows that the
    mechanism does what it says, and nothing about photographs.
-2. **Shadow** on 20 to 30 development inspections, with no spend limit set, as a round is not
-   run under one. Up to two more calls each, answer unchanged.
+2. **Shadow** on 20 to 30 development inspections, with no spend limit and no deadline set, as a
+   round is not run under either. Up to two more calls each, answer unchanged.
    Read the ledger, not the labels: the share of looks that read something, that confirm, that
    contradict, that see another subject, and the investigator's reasons for stopping. Have a
    person check 50 looks against the photographs without seeing the earlier readings. **Stop
