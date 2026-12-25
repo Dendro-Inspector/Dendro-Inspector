@@ -79,6 +79,13 @@ _OWNERSHIP: tuple[AttachmentStatus, ...] = (
 )
 
 
+def _was_read(observation: Observation) -> bool:
+    """Whether the photograph gave a reading. A word of the model's own may say it did not."""
+    return observation.visibility is not Visibility.NOT_VISIBLE and is_positive_reading(
+        observation.value
+    )
+
+
 def _rejection(
     check: EvidenceCheck,
     evidence: EvidencePacket,
@@ -95,7 +102,7 @@ def _rejection(
     if names_a_taxon(check.feature, names):
         return "names_a_taxon"
     there = {
-        observation.observation_id: observation.value
+        observation.observation_id: observation
         for observation in evidence.observations_for(check.subject_id)
         if observation.feature == check.feature and observation.image_id == check.image_id
     }
@@ -103,7 +110,7 @@ def _rejection(
         return "recheck_mismatch"
     if _question(question_key(check), evidence) in asked:
         return "already_asked"
-    readings = {row for row, value in there.items() if is_positive_reading(value)}
+    readings = {row for row, observation in there.items() if _was_read(observation)}
     if readings and check.rechecks not in readings:
         return "already_read"
     return None
@@ -118,7 +125,7 @@ def _question(key: QuestionKey, evidence: EvidencePacket) -> QuestionKey:
     """The question in ``key``. Naming a failed reading asks the same as naming none."""
     subject_id, image_id, feature, rechecks = key
     read = any(
-        observation.observation_id == rechecks and is_positive_reading(observation.value)
+        observation.observation_id == rechecks and _was_read(observation)
         for observation in evidence.observations
     )
     return (subject_id, image_id, feature, rechecks if read else None)
@@ -241,8 +248,7 @@ def _first_vouched_look(
             and not vocabulary.compatible(check.feature, fresh.value, other.value)
         )
         for other in readings
-        if (other.image_id, other.feature) == (check.image_id, check.feature)
-        and is_positive_reading(other.value)
+        if (other.image_id, other.feature) == (check.image_id, check.feature) and _was_read(other)
     )
     if not answered:
         return _credited(fresh, tree)
@@ -311,7 +317,7 @@ def _recheck(
         return LedgerEffect.OWNERSHIP_LOWERED, _disarmed(earlier), None
     if result.subject_match is SubjectMatch.UNCLEAR:
         return LedgerEffect.SUBJECT_UNCLEAR, earlier, None
-    if result.outcome is not CheckOutcome.READ or not is_positive_reading(fresh.value):
+    if result.outcome is not CheckOutcome.READ:
         # Not being able to repeat a reading is silence about it, not a denial.
         return LedgerEffect.NOT_RESOLVED, earlier, None
     if not vocabulary.compatible(earlier.feature, fresh.value, earlier.value):
@@ -341,6 +347,20 @@ def _recheck(
     ):
         return LedgerEffect.REFINED, earlier, fresh
     return LedgerEffect.CONFIRMED, earlier, None
+
+
+def _as_read(result: CheckResult, listed: Collection[str] | None) -> CheckResult:
+    """The reply without a value that is no reading: "nothing seen", or a word not ``listed``.
+
+    Whose part it is was still seen, so the rest of the reply is read on.
+    """
+    if result.value is None or (
+        result.visibility is not Visibility.NOT_VISIBLE
+        and is_positive_reading(result.value)
+        and (listed is None or result.value in listed)
+    ):
+        return result
+    return result.model_copy(update={"outcome": CheckOutcome.NOT_RESOLVABLE})
 
 
 def merge_results(
@@ -378,17 +398,13 @@ def merge_results(
     for index, check in enumerate(checks, start=1):
         named = observations.get(check.rechecks) if check.rechecks is not None else None
         # A failed reading is nothing to read again: a look that names one is a first look.
-        earlier = named if named is not None and is_positive_reading(named.value) else None
+        earlier = named if named is not None and _was_read(named) else None
         result = results.get(check.check_id)
         new: Observation | None = None
         if result is None:
             effect = LedgerEffect.NOT_RETURNED
         else:
-            if result.value is not None and result.value not in closed.get(
-                check.feature, (result.value,)
-            ):
-                # Whose part it is was still seen, so the reply is read on without its value.
-                result = result.model_copy(update={"outcome": CheckOutcome.NOT_RESOLVABLE})
+            result = _as_read(result, closed.get(check.feature))
             fresh = _observation(check, result, _free_id(round_index, index, taken))
             # The uploader vouches for the parts in a photograph, never for a trunk behind them.
             tree = (
@@ -412,7 +428,7 @@ def merge_results(
                         and other.subject_id == earlier.subject_id
                         and other.feature == earlier.feature
                         and other.image_id == earlier.image_id
-                        and is_positive_reading(other.value)
+                        and _was_read(other)
                     ),
                     vouched=tree == earlier.subject_id and _creditable(earlier),
                 )
@@ -424,7 +440,7 @@ def merge_results(
                 # The uploader's word answers whose it is, but not for a reading that would
                 # count on the look's own claim to have seen the part attached.
                 effect = LedgerEffect.SUBJECT_UNCLEAR
-            elif result.outcome is not CheckOutcome.READ or not is_positive_reading(fresh.value):
+            elif result.outcome is not CheckOutcome.READ:
                 effect = LedgerEffect.NOT_RESOLVED
             else:
                 effect, new = LedgerEffect.ADDED, fresh

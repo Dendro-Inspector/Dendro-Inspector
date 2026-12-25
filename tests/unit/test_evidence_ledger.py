@@ -140,6 +140,7 @@ class TestANewReading:
         [
             ({"outcome": "not_resolvable", "value": None}, LedgerEffect.NOT_RESOLVED),
             ({"value": "not_visible"}, LedgerEffect.NOT_RESOLVED),
+            ({"value": "hidden", "visibility": "not_visible"}, LedgerEffect.NOT_RESOLVED),
             ({"subject_match": "other"}, LedgerEffect.OTHER_SUBJECT),
             ({"subject_match": "unclear"}, LedgerEffect.SUBJECT_UNCLEAR),
         ],
@@ -273,11 +274,16 @@ class TestASecondLook:
         assert after.observations[-1].attachment is owned
         assert positive_observations_for(after, "tree") == ()
 
-    def test_silence_does_not_deny_a_reading(self):
+    @pytest.mark.parametrize(
+        "silence",
+        [
+            {"value": None, "outcome": "not_resolvable"},
+            {"value": "hidden", "visibility": "not_visible"},
+        ],
+    )
+    def test_silence_does_not_deny_a_reading(self, silence):
         before = _packet(_seen())
-        after, entry = _merge(
-            before, _check(rechecks="obs-1"), _result(None, outcome="not_resolvable")
-        )
+        after, entry = _merge(before, _check(rechecks="obs-1"), _result(**silence))
         assert entry.effect is LedgerEffect.NOT_RESOLVED
         assert after == before
 
@@ -364,6 +370,8 @@ def test_no_second_look_is_trusted_above_the_reading_it_repeats(feature, general
     check = _check(feature, rechecks="obs-1")
     refined = 0
     for seen, sure, part, cut in ways:
+        if seen is Visibility.NOT_VISIBLE:
+            continue  # Nothing was read there, so there is nothing to repeat.
         earlier = _seen(
             feature=feature,
             value=general,
@@ -384,7 +392,16 @@ def test_no_second_look_is_trusted_above_the_reading_it_repeats(feature, general
 class TestALookWhereNothingCouldBeRead:
     """`not_visible` is not a reading: there is nothing to repeat, dispute or take away."""
 
-    @pytest.mark.parametrize("nothing", ["not_visible", "not_resolvable", "too_many_not_countable"])
+    @pytest.mark.parametrize(
+        "nothing",
+        [
+            {"value": "not_visible"},
+            {"value": "not_resolvable"},
+            {"value": "too_many_not_countable"},
+            # A word of the extractor's own, and it says that nothing was seen.
+            {"value": "hidden", "visibility": Visibility.NOT_VISIBLE},
+        ],
+    )
     @pytest.mark.parametrize(
         ("feature", "attachment"), [("trunk.form", None), ("leaf.shape", "confirmed_attached")]
     )
@@ -400,7 +417,7 @@ class TestALookWhereNothingCouldBeRead:
     def test_is_a_first_look_also_when_it_names_the_attempt(
         self, nothing, feature, attachment, reply, effect
     ):
-        before = _packet(_seen(feature=feature, value=nothing, attachment=attachment))
+        before = _packet(_seen(feature=feature, attachment=attachment, **nothing))
         result = _result(**{"value": "triangular", "attachment": attachment, **reply})
         first = _outcome(before, _check(feature), result)
         named = _outcome(before, _check(feature, rechecks="obs-1"), result)
@@ -408,7 +425,7 @@ class TestALookWhereNothingCouldBeRead:
         assert (entry.effect, entry.still_objects) == (effect, False)
         assert (named.evidence, named.objections) == (first.evidence, first.objections)
         # The record still says which attempt was tried again, and what it had come to.
-        assert (entry.rechecked_id, entry.earlier_value) == ("obs-1", nothing)
+        assert (entry.rechecked_id, entry.earlier_value) == ("obs-1", nothing["value"])
 
     def test_what_it_reads_counts(self):
         before = _packet(_seen(feature="trunk.form", value="not_visible"))
@@ -836,7 +853,11 @@ class TestAWordNobodyDefined:
 
 
 class TestWhichChecksAreMade:
-    PACKET = _packet(_seen(), _seen("obs-2", "trunk.form", "not_visible"))
+    PACKET = _packet(
+        _seen(),
+        _seen("obs-2", "trunk.form", "not_visible"),
+        _seen("obs-3", "crown.shape", "hidden", visibility=Visibility.NOT_VISIBLE),
+    )
 
     def _admit(self, *checks, asked=(), limit=8, names=frozenset()):
         return admit_checks(
@@ -860,14 +881,18 @@ class TestWhichChecksAreMade:
         assert accepted == ()
         assert rejected.reason == reason
 
-    def test_a_failed_reading_may_be_tried_again_without_calling_it_a_recheck(self):
-        accepted, rejected = self._admit(_check("trunk.form"))
+    @pytest.mark.parametrize("feature", ["trunk.form", "crown.shape"])
+    def test_a_failed_reading_may_be_tried_again_without_calling_it_a_recheck(self, feature):
+        accepted, rejected = self._admit(_check(feature))
         assert len(accepted) == 1
         assert rejected == ()
 
-    def test_a_failed_reading_is_tried_again_once_whether_or_not_it_is_named(self):
-        plain = _check("trunk.form")
-        named = _check("trunk.form", rechecks="obs-2", check_id="c2")
+    @pytest.mark.parametrize(
+        ("feature", "read"), [("trunk.form", "obs-2"), ("crown.shape", "obs-3")]
+    )
+    def test_a_failed_reading_is_tried_again_once_whether_or_not_it_is_named(self, feature, read):
+        plain = _check(feature)
+        named = _check(feature, rechecks=read, check_id="c2")
         for first, again in ((plain, named), (named, plain)):
             accepted, (rejected,) = self._admit(first, again)
             assert accepted == (first,)
