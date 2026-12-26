@@ -177,8 +177,8 @@ get entries.
   an earlier look read it first.
 
 - Offline replay flags a review tied to stale or future evidence, a dispute that lost its
-  original reading or accepted check, and a round that would add other readings today than
-  the recorded answer was based on. A retry can still review unchanged evidence.
+  round, original reading or accepted check, and a round that would add other readings today
+  than the recorded answer was based on. A retry can still review unchanged evidence.
 
 - `coverage-audit` and `loss-audit` continue past a stored run with a damaged row and report
   it as unavailable or skipped. One such file used to end the whole audit.

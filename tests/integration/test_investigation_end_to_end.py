@@ -1643,6 +1643,8 @@ class TestReplay:
         trace = dict(self._record(disputed).trace)
         del trace[missing]
         with pytest.raises(ReplayUnavailableError, match="investigations:"):
+            packet_from_trace(trace)
+        with pytest.raises(ReplayUnavailableError, match="investigations:"):
             fixture_from_trace(trace, reviews=reviews)
         assert any(gap.startswith("investigations:") for gap in replay_gaps(trace, reviews))
 

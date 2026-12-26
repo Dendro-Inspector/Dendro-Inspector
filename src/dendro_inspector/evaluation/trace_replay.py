@@ -530,13 +530,13 @@ def _investigation_gap(
         if record.applied and any(entry.still_objects for entry in record.ledger)
     ]
     # A packet audit can count observations and looks from a history without its rounds. It
-    # only needs their bindings when it restores an objection, or when they lost one.
-    lost = rounds and any(
+    # needs their bindings where one objects, and where a trusted reading was lowered.
+    lowered = any(
         _lowered(before.effective, after.effective)
         for before, after in pairwise(history)
         if after.origin == "investigation"
     )
-    if reviews is None and not objecting and not lost:
+    if reviews is None and not objecting and not lowered:
         return None
     if any(not record.changed_evidence for record in objecting):
         return "objections: unchanged round cannot lower a reading"

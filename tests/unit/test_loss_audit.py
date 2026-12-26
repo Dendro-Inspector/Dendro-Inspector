@@ -152,8 +152,29 @@ def test_what_a_correction_did_not_bring_back_is_lost(audit):
 
 def test_a_reading_two_looks_dispute_is_withdrawn_and_not_lost(audit):
     disputed = _packet({**SMOOTH, "visibility": "obscured", "reliability": "low"}, LEAF)
+    asked = {
+        "check_id": "c1-1",
+        "subject_id": "tree",
+        "feature": "bark.texture",
+        "image_id": "p1",
+    }
+    dispute = {
+        "effect": "contested",
+        "rechecked_id": "obs-1",
+        "earlier_value": "smooth_grey",
+        "still_objects": True,
+    }
+    look = {
+        "round_index": 1,
+        "applied": True,
+        "evidence_revision": 1,
+        "accepted": [{**asked, "rechecks": "obs-1"}],
+        "ledger": [{**asked, **dispute}],
+    }
     report = audit(
-        _revision(1, _packet(SMOOTH, LEAF)), _revision(2, disputed, origin="investigation")
+        _revision(1, _packet(SMOOTH, LEAF)),
+        _revision(2, disputed, origin="investigation"),
+        investigations=[look],
     )
     assert report.readings_lost_in_correction == ()
 
