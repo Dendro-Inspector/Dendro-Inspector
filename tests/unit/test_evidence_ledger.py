@@ -282,6 +282,31 @@ class TestASecondLook:
         ] * 2
         assert outcome.evidence == before
 
+    @pytest.mark.parametrize("step", [1, -1])
+    @pytest.mark.parametrize(
+        ("saw", "added"),
+        [("same", []), ("unclear", ["compound_pinnate"]), ("other", ["compound_pinnate"])],
+    )
+    def test_a_value_too_doubtful_to_add_still_speaks_against_another(self, saw, added, step):
+        """`compound_palmate` repeats a doubtful reading and is not added. It was read, though."""
+        attached = {"feature": "leaf.type", "attachment": AttachmentStatus.CONFIRMED_ATTACHED}
+        before = _packet(
+            _seen(value="compound", **attached),
+            _seen("obs-2", value="compound", reliability=Reliability.LOW, **attached),
+        )
+        looks = [
+            (
+                _check("leaf.type", rechecks="obs-1"),
+                _result("compound_pinnate", attachment="confirmed_attached"),
+            ),
+            (
+                _check("leaf.type", rechecks="obs-2"),
+                _result("compound_palmate", attachment="confirmed_attached", subject_match=saw),
+            ),
+        ]
+        outcome = _round(before, *looks[::step])
+        assert [o.value for o in outcome.evidence.observations[2:]] == added
+
     @pytest.mark.parametrize(
         ("owned", "seen"),
         [

@@ -497,6 +497,8 @@ def merge_results(
     }
     # Held back until it is known what else the round read there, whichever look came first.
     closer: dict[str, Observation] = {}
+    # What the looks read of the parts they were asked about, also where it added no reading.
+    seen: list[Observation] = []
     objections: dict[str, Observation] = {}
     entries: list[LedgerEntry] = []
     for index, check in enumerate(checks, start=1):
@@ -527,6 +529,8 @@ def merge_results(
                     recorded=recorded,
                     foreign=check.image_id in foreign,
                 )
+            if result.outcome is CheckOutcome.READ and result.subject_match is SubjectMatch.SAME:
+                seen.append(fresh)
             if earlier is not None:
                 effect, readings[earlier.observation_id], new = _recheck(
                     earlier,
@@ -580,14 +584,15 @@ def merge_results(
             )
         )
 
-    everything = readings | closer
+    read_there = (*readings.values(), *seen)
     entries = [
         entry.model_copy(update={"effect": LedgerEffect.CONFIRMED, "observation_id": None})
         if entry.observation_id in closer
-        and _contradicted(closer[entry.observation_id], everything.values(), vouched, vocabulary)
+        and _contradicted(closer[entry.observation_id], read_there, vouched, vocabulary)
         else entry
         for entry in entries
     ]
+    everything = readings | closer
     added = [everything[e.observation_id] for e in entries if e.observation_id is not None]
 
     payload = evidence.model_dump(mode="python")
