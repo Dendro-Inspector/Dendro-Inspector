@@ -448,10 +448,12 @@ question. It is `off` by default.
 3. Code refuses a check that names an unknown subject or photograph, repeats a question that
    was answered, asks again what was already read without saying it is a second look, or names
    a taxon.
-4. The **probe** makes the looks. It is not told the hypotheses, the earlier readings, the
-   caption or the user's words. It gets the photograph, a close-up cut from the original file
-   when a region was given, another photograph of the same subject to compare, and every value
-   the project knows for the feature.
+4. The **probe** gets the photograph, a close-up when available and the full vocabulary
+   for the feature. It sees no earlier readings, hypotheses, caption or user text.
+   Code checks feature paths, regions and subject descriptions for singular and plural
+   names from the cards and all investigation rounds. For a comparison view, a photograph
+   of loose parts the uploader attributed to a tree needs independent visible evidence of
+   that tree. Without a suitable reference, the probe gets only the view under review.
 5. Code merges the results (`knowledge/evidence_ledger.py`) and records one entry per look.
 
 | What the look found | What happens to the evidence |

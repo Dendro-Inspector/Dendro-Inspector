@@ -25,6 +25,7 @@ from dendro_inspector.evaluation.trace_replay import (
     replay_gaps,
 )
 from dendro_inspector.knowledge.evidence_hierarchy import EvidenceTrust, observation_trust
+from dendro_inspector.nodes.evidence_probe import _reference_photo
 from dendro_inspector.nodes.field_attestation import (
     apply_part_attestations,
     attested_evidence_ids,
@@ -50,6 +51,7 @@ from dendro_inspector.schemas.input import (
     ImageRef,
     PartAttestation,
 )
+from dendro_inspector.schemas.investigation import EvidenceCheck
 
 REPO = Path(__file__).resolve().parents[2]
 TREE = "tree_1"
@@ -464,3 +466,55 @@ class TestTheTrace:
         assert (
             _case_input(StoredRecord("earlier", "inline", trace, (), True)).part_attestations == ()
         )
+
+
+class TestProbeReference:
+    def _check(self, subject=TREE):
+        return EvidenceCheck(
+            check_id="c1-1", subject_id=subject, feature="leaf.shape", image_id="img-3"
+        )
+
+    @pytest.mark.parametrize(
+        "status", [AttachmentStatus.CONFIRMED_DETACHED, AttachmentStatus.UNKNOWN]
+    )
+    def test_uncredited_parts_cannot_turn_a_handful_of_leaves_into_a_tree(self, status):
+        extra = _obs(
+            "obs-extra",
+            "leaf.shape",
+            "ovate",
+            TREE,
+            image_id="img-2",
+            attachment=status,
+            reliability=Reliability.LOW,
+        )
+        packet, _ = apply_part_attestations(_case(_statement()), _packet(extra))
+        assert _reference_photo(packet, self._check(), frozenset(IMAGES)) == "img-1"
+        assert _reference_photo(packet, self._check(), frozenset({"img-2", "img-3"})) is None
+
+    @pytest.mark.parametrize(
+        "visible", [Visibility.CLEAR, Visibility.OBSCURED, Visibility.NOT_VISIBLE]
+    )
+    def test_only_independent_visible_evidence_can_establish_the_tree(self, visible):
+        trunk = _obs(
+            "obs-trunk", "trunk.form", "massive", TREE, image_id="img-2", visibility=visible
+        )
+        packet, _ = apply_part_attestations(_case(_statement()), _packet(trunk))
+        reference = _reference_photo(packet, self._check(), frozenset({"img-2", "img-3"}))
+        assert reference == ("img-2" if visible is Visibility.CLEAR else None)
+
+    def test_a_statement_still_applies_if_no_observation_could_be_credited(self):
+        extra = _obs(
+            "obs-unknown",
+            "leaf.shape",
+            "ovate",
+            TREE,
+            image_id="img-2",
+            attachment=AttachmentStatus.UNKNOWN,
+        )
+        packet = EvidencePacket(subjects=_packet().subjects, observations=(extra,))
+        packet, outcomes = apply_part_attestations(_case(_statement()), packet)
+        assert outcomes[0].status is AttestationStatus.NOTHING_CREDITED
+        assert _reference_photo(packet, self._check(), frozenset(IMAGES), outcomes) == "img-1"
+
+    def test_the_loose_part_can_still_be_its_own_reference(self):
+        assert _reference_photo(_packet(), self._check(LOOSE), frozenset(IMAGES)) == "img-2"

@@ -822,20 +822,37 @@ class TestAPartTheUploaderVouchedFor:
         assert self._of_the_tree(result)[0] not in NAMED
 
     @pytest.mark.parametrize("trunk_on", [("p1",), ("p1", "p3")])
-    def test_a_part_in_a_hand_is_not_what_the_tree_is_compared_with(self, run, told, trunk_on):
+    @pytest.mark.parametrize(
+        ("second", "reply", "effect"),
+        [
+            (("fruit.husk", "in_the_hand"), IN_A_HAND, LedgerEffect.ADDED),
+            # What disputes the first is filed under the tree, and rests on nobody's word.
+            (("fruit.type", "standing_tree"), IN_A_HAND, LedgerEffect.CONTESTED),
+            # On a twig, that is, and whose twig it is the look cannot tell.
+            (
+                ("fruit.type", "standing_tree"),
+                {"subject_match": "unclear", "attachment": "confirmed_attached"},
+                LedgerEffect.CONTESTED,
+            ),
+        ],
+    )
+    def test_a_part_in_a_hand_is_not_what_the_tree_is_compared_with(
+        self, run, told, second, reply, effect, trunk_on
+    ):
         """Two looks at it, and it would have more readings than the tree's other photograph."""
         packet = _trunk_and_a_loose_part()
         packet["subjects"][0]["image_ids"] = list(trunk_on)
         packet["observations"] += [
             _seen(f"obs-{image}", "trunk.form", "fluted_muscular", image) for image in trunk_on[1:]
         ]
+        feature, asked_of = second
         at_the_part = [
             _check("fruit.type", "p2", subject_id="in_the_hand"),
-            _check("fruit.husk", "p2", subject_id="in_the_hand", check_id="husk"),
+            _check(feature, "p2", subject_id=asked_of, check_id="second"),
         ]
         read = [
             *_read(FRUIT, **IN_A_HAND)["results"],
-            *_read("green", check_id="c1-2", **IN_A_HAND)["results"],
+            *_read("winged", check_id="c1-2", **reply)["results"],
         ]
         models = Models(
             evidence_extractor=packet,
@@ -847,10 +864,33 @@ class TestAPartTheUploaderVouchedFor:
         other.write_bytes(b"\xff\xd8\xffp3")
         images = (*told.images, ImageRef(image_id="p3", path=other))
         result = run(models, given=told.model_copy(update={"images": images}))
-        assert [entry.effect for entry in _rounds(result)[0].ledger] == [LedgerEffect.ADDED] * 2
+        assert [entry.effect for entry in _rounds(result)[0].ledger] == [LedgerEffect.ADDED, effect]
         # The photograph asked about, and then the one to compare it with, if there is one.
         sent = [image.path.stem for image in models.of("evidence_probe")[1].images]
         assert sent == list(trunk_on)
+
+    @pytest.mark.parametrize(
+        ("beside_it", "sent"),
+        [
+            (_seen("obs-9", "bark.colour", "grey", "p2"), ["p1", "p2"]),
+            (
+                _seen("obs-9", "leaf.shape", "ovate", "p2", attachment="confirmed_attached"),
+                ["p1", "p2"],
+            ),
+            (_seen("obs-9", "leaf.shape", "ovate", "p2", attachment="unknown"), ["p1"]),
+            (_seen("obs-9", "bark.colour", "not_visible", "p2", visibility="not_visible"), ["p1"]),
+        ],
+        ids=["trunk", "leaf_on_it", "somebodys_leaf", "no_trunk"],
+    )
+    def test_unless_the_photograph_shows_the_tree_as_well(self, run, told, beside_it, sent):
+        models = Models(
+            evidence_extractor=_trunk_and_a_loose_part(_fruit(), beside_it),
+            candidate_generator=[BEFORE, AFTER],
+            investigator=[ASK_FOR_THE_TRUNK, STOP],
+            evidence_probe=_read("fluted_muscular"),
+        )
+        run(models, given=told)
+        assert [image.path.stem for image in models.of("evidence_probe")[0].images] == sent
 
     def test_every_extraction_says_anew_what_their_word_came_to(self, run, told):
         models = Models(

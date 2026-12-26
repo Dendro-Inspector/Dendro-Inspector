@@ -25,6 +25,7 @@ from dendro_inspector.config import InvestigationMode, Role
 from dendro_inspector.graph.executor import NodeContext
 from dendro_inspector.graph.state import GraphState
 from dendro_inspector.knowledge.blinding import names_a_taxon, names_to_withhold
+from dendro_inspector.knowledge.evidence_hierarchy import project_observation
 from dendro_inspector.knowledge.evidence_ledger import (
     merge_results,
     photographs_with_foreign_parts,
@@ -38,7 +39,12 @@ from dendro_inspector.providers.base import (
     ProviderError,
     request_structured,
 )
-from dendro_inspector.schemas.evidence import AttachmentStatus, EvidencePacket
+from dendro_inspector.schemas.evidence import (
+    AttachmentStatus,
+    AttestationOutcome,
+    EvidencePacket,
+    is_positive_reading,
+)
 from dendro_inspector.schemas.investigation import (
     CheckResult,
     EvidenceCheck,
@@ -78,25 +84,48 @@ def close_up_box(focus: FocusBox) -> tuple[int, int, int, int]:
 
 
 def _reference_photo(
-    evidence: EvidencePacket, check: EvidenceCheck, image_ids: frozenset[str]
+    evidence: EvidencePacket,
+    check: EvidenceCheck,
+    image_ids: frozenset[str],
+    attestations: tuple[AttestationOutcome, ...] = (),
 ) -> str | None:
-    """Another photograph of the check's subject, so "is it the same tree?" can be seen.
+    """Choose another view of the same subject, preferring the most readings.
 
-    The one with the most readings of the subject. Asked of every check and not only of a
-    photograph nobody tied to the subject: photographs of a neighbour filed under the main
-    tree are tied to it already, and are what the question is there to catch. Not one that is
-    tied to it by the uploader's word alone: it shows a part in a hand, and no tree.
+    A statement ties loose parts to a tree without showing the tree. Only independent
+    readings of the tree itself can qualify or rank that photograph as a reference.
     """
     subject = next(s for s in evidence.subjects if s.subject_id == check.subject_id)
     readings = evidence.observations_for(check.subject_id)
-    read = Counter(o.image_id for o in readings if o.image_id)
-    seen = {o.image_id for o in readings if o.attachment is not AttachmentStatus.USER_ATTESTED}
+    parts = {
+        image_id
+        for statement in attestations
+        if statement.target_subject_id == check.subject_id
+        for image_id in statement.part_image_ids
+    }
+    parts.update(
+        o.image_id
+        for o in readings
+        if o.image_id and o.attachment is AttachmentStatus.USER_ATTESTED
+    )
+    read = Counter(
+        o.image_id
+        for o in readings
+        if o.image_id
+        and (
+            o.image_id not in parts
+            or (
+                o.attachment is not AttachmentStatus.USER_ATTESTED
+                and project_observation(o).supports_identification
+                and is_positive_reading(o.value)
+            )
+        )
+    )
     others = [
         image_id
         for image_id in dict.fromkeys((*subject.image_ids, *read))
         if image_id != check.image_id
         and image_id in image_ids
-        and (image_id in seen or image_id not in read)
+        and (image_id not in parts or image_id in read)
     ]
     return max(others, key=lambda image_id: read[image_id], default=None)
 
@@ -106,6 +135,7 @@ def _probe_input(
     evidence: EvidencePacket,
     images: tuple[ImageInput, ...],
     names: frozenset[str],
+    attestations: tuple[AttestationOutcome, ...],
 ) -> tuple[tuple[ImageInput, ...], str, tuple[str, ...]]:
     """The photographs in sending order, the questions, and which checks got a close-up."""
     by_id = {image.image_id: image for image in images}
@@ -130,7 +160,7 @@ def _probe_input(
         if description and names_a_taxon(description, names):
             description = None
         photograph = show(check.image_id)
-        reference = _reference_photo(evidence, check, frozenset(by_id))
+        reference = _reference_photo(evidence, check, frozenset(by_id), attestations)
         question: dict[str, object] = {
             "check_id": check.check_id,
             "photograph": photograph,
@@ -204,7 +234,7 @@ async def run(state: GraphState, ctx: NodeContext) -> GraphState:
 
     names = names_to_withhold(ctx.knowledge, state.investigations)
     images, questions, close_ups = _probe_input(
-        record.accepted, evidence, case_image_inputs(state, ctx), names
+        record.accepted, evidence, case_image_inputs(state, ctx), names, state.attestations
     )
 
     def finish(record: InvestigationRecord, **changes: object) -> GraphState:
