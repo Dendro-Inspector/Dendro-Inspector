@@ -10,7 +10,7 @@ The rules are asymmetric on purpose, because the second look is at the same phot
 * agreement adds nothing. One photograph read twice is one piece of evidence. A declared
   narrower value is added beside the general one only while it counts for no more than that
   one does, because a doubt about the first look is not settled by the second, and only where
-  it contradicts no other reading of that photograph;
+  it repeats no reading of that place and contradicts none of that photograph;
 * disagreement disarms both readings. They stay in the packet as ``obscured``, which the
   trust boundary already treats as "seen, and unable to support a taxon", so neither can
   name one. A contradiction stays visible as a contradiction;
@@ -463,20 +463,21 @@ def _duplicate_refinements(
 
     Two heights of one trunk can be independent. Repeating the same detail at the same
     height cannot raise its trust. The region is that of the reading first looked at again:
-    the checks may word it differently. A part nobody could place on the tree is another one
-    than the part seen there.
+    the checks may word it differently. A check that names the region of another reading has
+    looked there too. A part nobody could place on the tree is another one than the part seen
+    there.
 
-    What an earlier round added stands. Of one round's details the weakest is kept, and of
-    equal ones that of the look at the tree itself, independent of check order. A detail
-    counted on the uploader's word repeats any reading of it, under either name of the part.
+    What was read there before stands, by the extraction or in an earlier round. Of one
+    round's details the weakest is kept, and of equal ones that of the look at the tree itself,
+    independent of check order. A detail counted on the uploader's word repeats any earlier
+    reading of it, under either name of the part.
     """
     origins = {**refined, **refined_readings(checks, entries)}
 
-    def spot(reading: Observation) -> tuple[str | None, ...]:
-        first = reading
-        while (origin := readings.get(origins.get(first.observation_id, ""))) is not None:
-            first = origin
-        return reading.image_id, reading.feature, reading.value, first.region
+    def region(reading: Observation) -> str | None:
+        while (origin := readings.get(origins.get(reading.observation_id, ""))) is not None:
+            reading = origin
+        return reading.region
 
     def placed(reading: Observation) -> bool:
         return reading.attachment not in (
@@ -484,30 +485,41 @@ def _duplicate_refinements(
             AttachmentStatus.CONFIRMED_DETACHED,
         )
 
-    before = [o for o in readings.values() if o.observation_id in recorded and _was_read(o)]
-    added = {(o.subject_id, placed(o), spot(o)) for o in before if o.observation_id in refined}
-    theirs = {(_whose(o, vouched), spot(o)) for o in before}
+    def same_place(one: Observation, other: Observation) -> bool:
+        here, there = region(one), region(other)
+        return here == there or (one.region or here) == there or here == (other.region or there)
+
+    def same_part(detail: Observation, other: Observation) -> bool:
+        if detail.attachment is AttachmentStatus.USER_ATTESTED and other.observation_id in recorded:
+            return detail.subject_id == _whose(other, vouched)
+        return (detail.subject_id, placed(detail)) == (other.subject_id, placed(other))
+
+    def repeats(detail: Observation, other: Observation) -> bool:
+        return (
+            (detail.image_id, detail.feature, detail.value)
+            == (other.image_id, other.feature, other.value)
+            and same_place(detail, other)
+            and same_part(detail, other)
+        )
+
     asked_of = {check.check_id: check.subject_id for check in checks}
-    weakest: dict[tuple[object, ...], tuple[EvidenceTrust, bool, str, str, str]] = {}
-    for entry in entries:
-        detail = closer.get(entry.observation_id or "")
-        if detail is None:
-            continue
-        subject_id, where = detail.subject_id, spot(detail)
-        attested = detail.attachment is AttachmentStatus.USER_ATTESTED
-        place = (subject_id, placed(detail), where)
-        if place in added or (attested and (subject_id, where) in theirs):
-            continue
-        asked = asked_of[entry.check_id]
-        rank = (
+    weakest_first = sorted(
+        (
             observation_trust(detail),
-            asked != subject_id,
+            asked_of[entry.check_id] != detail.subject_id,
             origins[detail.observation_id],
-            asked,
+            asked_of[entry.check_id],
             detail.observation_id,
         )
-        weakest[place] = min(rank, weakest.get(place, rank))
-    return set(closer) - {rank[-1] for rank in weakest.values()}
+        for entry in entries
+        if (detail := closer.get(entry.observation_id or "")) is not None
+    )
+    kept = [o for o in readings.values() if o.observation_id in recorded and _was_read(o)]
+    for *_, observation_id in weakest_first:
+        detail = closer[observation_id]
+        if not any(repeats(detail, other) for other in kept):
+            kept.append(detail)
+    return set(closer) - {o.observation_id for o in kept}
 
 
 def _as_read(result: CheckResult, listed: Collection[str] | None) -> CheckResult:

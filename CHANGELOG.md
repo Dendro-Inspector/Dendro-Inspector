@@ -173,8 +173,8 @@ get entries.
 
 - Reversing checks of a tree and a loose part attributed to it no longer changes which
   readings support the name. Repeating the same detail under both subjects counts once.
-  A detail read again at the same spot keeps the lower trust level, and a later round cannot
-  raise it.
+  A detail read again at the same spot keeps the lower trust level, whether the extraction or
+  an earlier look read it first.
 
 - Offline replay flags a review tied to stale or future evidence, a dispute that lost its
   original reading or accepted check, and a round that would add other readings today than

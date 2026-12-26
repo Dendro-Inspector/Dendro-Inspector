@@ -486,8 +486,9 @@ the clearer reading and any compatible detail once. The ledger and observation I
 follow the order of the accepted checks.
 
 A detail read more closely counts once per region: that of the reading the look was pointed
-at, however the check words it. Within a round the lower level of trust is kept, whichever
-check came first. What an earlier round added stands, so another look cannot raise it. A part
+at, however the check words it. A check that names the region of another reading has looked
+there too. Within a round the lower level of trust is kept, whichever check came first. What
+the extraction or an earlier round read there stands, so another look cannot raise it. A part
 nobody could place on the tree does not displace the same detail seen on it. Different
 regions, such as the base and the top of a trunk, can still support separate readings.
 

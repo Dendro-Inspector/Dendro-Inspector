@@ -304,6 +304,43 @@ class TestASecondLook:
             assert again.entries[0].effect is LedgerEffect.CONFIRMED
             assert again.evidence == first.evidence
 
+    @pytest.mark.parametrize(
+        ("region", "doubted_at", "asked_at"),
+        [
+            (None, None, None),
+            ("upper trunk", "upper trunk", "bark"),
+            # The check says itself that it looked where the doubted detail was read.
+            (None, "base", "base"),
+            ("upper trunk", "base", "base"),
+        ],
+    )
+    def test_a_look_at_the_general_value_cannot_raise_a_detail_the_extraction_doubted(
+        self, region, doubted_at, asked_at
+    ):
+        doubted = {"value": "smooth_grey_cracked", "region": doubted_at, "reliability": "low"}
+        before = _packet(_seen(region=region), _seen("obs-2", **doubted))
+        after, entry = _merge(
+            before, _check(rechecks="obs-1", region=asked_at), _result("smooth_grey_cracked")
+        )
+        assert entry.effect is LedgerEffect.CONFIRMED
+        assert after == before
+
+    @pytest.mark.parametrize("rounds", [1, 2])
+    @pytest.mark.parametrize("step", [1, -1])
+    def test_a_check_that_names_the_region_of_another_reading_looks_there_too(self, step, rounds):
+        before = _packet(_seen(region="upper trunk"), _seen("obs-2", region="base"))
+        strayed = _check(rechecks="obs-1", region="base")
+        looks = [
+            (strayed, _result("smooth_grey_cracked", reliability="low")),
+            (_check(rechecks="obs-2"), _result("smooth_grey_cracked")),
+        ]
+        if rounds == 1:
+            outcome = _round(before, *looks[::step])
+        else:
+            outcome = _next_round(_round(before, looks[0]), [strayed], looks[1])
+        (detail,) = outcome.evidence.observations[2:]
+        assert observation_trust(detail) is EvidenceTrust.CAPPED_POSITIVE
+
     def test_a_later_round_may_read_another_region_as_closely(self):
         before = _packet(_seen(region="upper trunk"), _seen("obs-2", region="base"))
         asked = _check(rechecks="obs-1")
