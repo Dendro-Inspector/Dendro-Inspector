@@ -248,7 +248,7 @@ def render_text(report: dict[str, Any]) -> str:
     for metric, totals in report["cost"].items():
         if totals["pairs"]:
             lines.append(
-                f"{metric}  {totals['baseline']} → {totals['trial']} over {totals['pairs']} pairs"
+                f"{metric}  {totals['baseline']} -> {totals['trial']} over {totals['pairs']} pairs"
             )
     lines.extend(f"Excluded {case} ({reason})" for case, reason in report["excluded"].items())
     return "\n".join(lines)

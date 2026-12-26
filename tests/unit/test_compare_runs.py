@@ -278,3 +278,15 @@ def test_a_number_that_leaves_out_a_call_or_an_attempt_is_not_a_total(
     totals = [report[metric]["trial"] for metric in ("requests", "tokens", "reported_cost_usd")]
     assert totals == [requests, tokens, cost]
     assert report["duration_ms"]["trial"] == 42.5
+
+
+def test_the_report_prints_on_a_windows_console(tmp_path):
+    """The code page of one has no arrow, and an error there would lose the whole report."""
+    base, trial, labels = tmp_path / "a", tmp_path / "b", tmp_path / "labels.json"
+    for folder in (base, trial):
+        _record(folder, "sample", "acer")
+    labels.write_text('{"sample": "acer"}')
+    command = ["compare-runs", str(base), str(trial), "--labels", str(labels)]
+    result = CliRunner(charset="cp1252").invoke(app, command)
+    assert result.exit_code == 0, result.exception
+    assert "requests  1 -> 1 over 1 pairs" in result.output
