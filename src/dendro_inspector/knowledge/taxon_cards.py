@@ -286,14 +286,14 @@ class DiagnosticCombinationHit:
     evidence_ids: tuple[str, ...]
 
 
-def diagnostic_combination_for(
+def completed_combinations(
     card: TaxonCard,
     evidence: EvidencePacket,
     subject_id: str,
     *,
     cited: Collection[str] | None = None,
-) -> DiagnosticCombinationHit | None:
-    """The combination this card declares that this evidence completes, if any.
+) -> tuple[DiagnosticCombinationHit, ...]:
+    """Every combination this card declares that this evidence completes, in card order.
 
     A combination is permission to name a taxon from readings its card calls shared one by
     one (see :class:`~dendro_inspector.schemas.taxon.DiagnosticCombination`). Four
@@ -311,16 +311,12 @@ def diagnostic_combination_for(
       what a verdict rests on, so a row sitting uncited in the packet does not count;
     * nothing in the packet contradicts the card, on its own terms or on the terms it wrote
       out for other taxa. A combination is not a way to out-argue contrary evidence.
-
-    Returns the earned combination with the narrowest ``max_resolution``, so a card may
-    declare several without their order in the file deciding the answer. It never touches
-    confidence: nothing here is read by any confidence step.
     """
     if not card.diagnostic_combinations:
-        return None
+        return ()
     match = match_card(card, evidence, subject_id)
     if match.has_contradiction or match.contradicts_own_card:
-        return None
+        return ()
     readable = tuple(
         observation
         for observation in positive_observations_for(evidence, subject_id)
@@ -348,9 +344,26 @@ def diagnostic_combination_for(
                     combination=combination, evidence_ids=tuple(dict.fromkeys(matched))
                 )
             )
-    if not earned:
-        return None
-    return max(earned, key=lambda hit: resolution_rank(hit.combination.max_resolution))
+    return tuple(earned)
+
+
+def diagnostic_combination_for(
+    card: TaxonCard,
+    evidence: EvidencePacket,
+    subject_id: str,
+    *,
+    cited: Collection[str] | None = None,
+) -> DiagnosticCombinationHit | None:
+    """The completed combination with the narrowest ``max_resolution``, if any.
+
+    So a card may declare several without their order in the file deciding the answer. It never
+    touches confidence: nothing here is read by any confidence step.
+    """
+    return max(
+        completed_combinations(card, evidence, subject_id, cited=cited),
+        key=lambda hit: resolution_rank(hit.combination.max_resolution),
+        default=None,
+    )
 
 
 @dataclass(frozen=True, slots=True)

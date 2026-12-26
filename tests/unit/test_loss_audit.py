@@ -315,6 +315,25 @@ def test_a_card_named_on_a_combination_rests_on_every_reading_of_it(audit):
     assert audit(apart, taxon="populus").named_from_one_photograph == ()
 
 
+def test_a_combination_counts_beside_a_reading_that_tells_alone(audit):
+    """The verdict goes by what it cites, so it can rest on the two and leave the leaf out."""
+    bark = _seen("obs-1", "bark.pattern", "grey_green_smooth_young", "p1")
+    pores = _seen("obs-2", "lenticels.shape", "diamond", "p2")
+    leaf = _seen("obs-3", "leaf.shape", "triangular", "p1", attachment=ATTACHED)
+    poplar = _revision(1, _packet(bark, pores, leaf), taxa=("populus",))
+    assert audit(poplar, taxon="populus").named_from_one_photograph == ()
+
+
+@pytest.mark.parametrize(("rings_on", "expected"), [("p1", ("tree",)), ("p2", ())])
+def test_every_combination_a_card_completes_counts(audit, rings_on, expected):
+    """Pine bark names a pine with its heartwood or with its rings, and the verdict cites one."""
+    bark = _seen("obs-1", "bark.texture", "scaly_plates", "p1")
+    core = _seen("obs-2", "heartwood.demarcation", "reddish_core_wide_pale_sapwood", "p1")
+    rings = _seen("obs-3", "rings.visibility", "clear", rings_on)
+    pine = _revision(1, _packet(bark, core, rings), taxa=("pinus",))
+    assert audit(pine, taxon="pinus").named_from_one_photograph == expected
+
+
 def test_a_card_refused_today_carries_a_name_only_when_no_other_can(audit):
     leaves = (("p1", CUT), ("p2", FIVE_LOBED), ("p2", OPPOSITE))
     beside = audit(_maple(*leaves, proposed=(SILVER, SYCAMORE)), taxon="acer")

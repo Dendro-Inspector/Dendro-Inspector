@@ -689,7 +689,8 @@ investigation, it also counts what the looks did. `--json-out` lists the items p
 A name rests on the distinguishing readings of the cards it came from: the ones the review
 ranked if the verdict was taken from a review, the admitted candidates if not. A species card
 counts for its genus and family too, so `acer` named from two maples, each told on a photograph
-of its own, rests on two.
+of its own, rests on two. Readings that tell a tree only together count as well, for every
+combination of a card that is complete.
 
 The counts describe runs, not answers. A loss is not an error, a record without one can be
 wrong, and a lower count after a change does not show a better answer. Use it to choose what

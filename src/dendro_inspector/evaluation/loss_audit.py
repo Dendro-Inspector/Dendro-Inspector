@@ -41,7 +41,7 @@ from dendro_inspector.knowledge.candidate_validation import validate_candidate_s
 from dendro_inspector.knowledge.differential import build_board
 from dendro_inspector.knowledge.evidence_hierarchy import positive_observations_for
 from dendro_inspector.knowledge.loader import KnowledgeBase
-from dendro_inspector.knowledge.taxon_cards import diagnostic_combination_for, match_card
+from dendro_inspector.knowledge.taxon_cards import completed_combinations, match_card
 from dendro_inspector.observability.evidence_history import EvidenceRevision
 from dendro_inspector.schemas.candidates import CandidateSet
 from dendro_inspector.schemas.evidence import EvidencePacket, is_positive_reading
@@ -145,11 +145,13 @@ def _readings_behind(
         identities = (card.native_identity, *card.broader_identities)
         if all(identity.taxon_id != name for identity in identities):
             continue
-        readings = match_card(card, packet, subject_id).strong_hits
-        if not readings:
-            # Readings a card calls shared one by one can still name it together.
-            combined = diagnostic_combination_for(card, packet, subject_id)
-            readings = combined.evidence_ids if combined is not None else ()
+        # Readings a card calls shared one by one can still name it together. They count beside
+        # one that tells the card alone: a verdict that did not cite that one went by them.
+        together = completed_combinations(card, packet, subject_id)
+        readings = (
+            *match_card(card, packet, subject_id).strong_hits,
+            *(reading for hit in together for reading in hit.evidence_ids),
+        )
         if readings:
             telling[taxon] = readings
     behind = (
