@@ -434,6 +434,31 @@ def _contradicted(
     )
 
 
+def _duplicate_refinements(
+    entries: Sequence[LedgerEntry],
+    closer: Mapping[str, Observation],
+    readings: Mapping[str, Observation],
+) -> set[str]:
+    """Keep one detail per original region, even when the checks describe it differently.
+
+    Two heights of one trunk can be independent. Repeating the same detail at the same
+    height cannot raise its trust. Break ties by the original id, independent of check order.
+    """
+    weakest: dict[tuple[str | None, ...], tuple[EvidenceTrust, str, str]] = {}
+    for entry in entries:
+        if entry.observation_id is None or entry.rechecked_id is None:
+            continue
+        detail = closer.get(entry.observation_id)
+        if detail is None:
+            continue
+        region = readings[entry.rechecked_id].region
+        key = (detail.subject_id, detail.image_id, detail.feature, detail.value, region)
+        rank = (observation_trust(detail), entry.rechecked_id, detail.observation_id)
+        if key not in weakest or rank < weakest[key]:
+            weakest[key] = rank
+    return set(closer) - {kept for _, _, kept in weakest.values()}
+
+
 def _as_read(result: CheckResult, listed: Collection[str] | None) -> CheckResult:
     """The reply without a value that is no reading: "nothing seen", or a word not ``listed``.
 
@@ -590,16 +615,25 @@ def merge_results(
                 effect, new = LedgerEffect.ADDED, fresh
         if new is not None:
             # The tree and the part may both refine one credited reading, in
-            # this round or in successive rounds. Count the detail only once.
+            # this round or in successive rounds. A matching detail filed under
+            # a loose part needs the same statement and original region.
             if (
                 effect is LedgerEffect.REFINED
                 and new.attachment is AttachmentStatus.USER_ATTESTED
                 and any(
-                    prior.subject_id == new.subject_id
-                    and prior.image_id == new.image_id
+                    prior.image_id == new.image_id
                     and prior.feature == new.feature
                     and prior.value == new.value
                     and _was_read(prior)
+                    and (
+                        prior.subject_id == new.subject_id
+                        or (
+                            earlier is not None
+                            and prior.region == earlier.region
+                            and vouched.get((new.subject_id, check.image_id)) == new.subject_id
+                            and vouched.get((prior.subject_id, check.image_id)) == new.subject_id
+                        )
+                    )
                     for prior in (*readings.values(), *closer.values())
                 )
             ):
@@ -634,10 +668,14 @@ def merge_results(
     positions = {check.check_id: i for i, check in enumerate(checks)}
     entries.sort(key=lambda entry: positions[entry.check_id])
     read_there = (*readings.values(), *seen)
+    duplicates = _duplicate_refinements(entries, closer, readings)
     entries = [
         entry.model_copy(update={"effect": LedgerEffect.CONFIRMED, "observation_id": None})
         if entry.observation_id in closer
-        and _contradicted(closer[entry.observation_id], read_there, vouched, vocabulary)
+        and (
+            entry.observation_id in duplicates
+            or _contradicted(closer[entry.observation_id], read_there, vouched, vocabulary)
+        )
         else entry
         for entry in entries
     ]

@@ -483,7 +483,9 @@ the same cap. The tree and its loose part are one witness, so two looks that dis
 it support nothing, whichever of the two was asked about. Code settles rechecks of the
 tree's own reading first. If both looks give compatible first readings of a part, it keeps
 the clearer reading and any compatible detail once. The ledger and observation IDs still
-follow the order of the accepted checks.
+follow the order of the accepted checks. When two rechecks of the same region return the
+same detail at different levels of trust, the lower one counts once. Different regions,
+such as the base and the top of a trunk, can still support separate readings.
 
 A part that a look sees on the tree itself counts as it would without their word. Where
 somebody else's part is in the photograph too, their word does not say whose part a look

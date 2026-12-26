@@ -172,6 +172,7 @@ get entries.
 
 - Reversing checks of a tree and a loose part attributed to it no longer changes which
   readings support the name. Repeating the same detail under both subjects counts once.
+  Duplicate refinements of the same spot retain the lower trust level.
 
 - Offline replay flags a review tied to stale or future evidence and a dispute that lost
   its original reading or accepted check. A retry can still review unchanged evidence.

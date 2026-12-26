@@ -223,6 +223,39 @@ class TestASecondLook:
         assert observation_trust(upper) is EvidenceTrust.CAPPED_POSITIVE
         assert observation_trust(base) is EvidenceTrust.FULL_POSITIVE
 
+    @pytest.mark.parametrize("step", [1, -1])
+    @pytest.mark.parametrize("region", [None, "upper branch"])
+    @pytest.mark.parametrize("reliability, kept", [("low", "obs-2"), ("high", "obs-1")])
+    def test_duplicate_refinements_keep_the_weaker_detail_once(
+        self, step, region, reliability, kept
+    ):
+        before = _packet(
+            *(
+                _seen(key, "leaf.type", "compound", region=region, attachment="confirmed_attached")
+                for key in ("obs-1", "obs-2")
+            )
+        )
+        looks = [
+            (
+                _check("leaf.type", rechecks=key, region=hint),
+                _result("compound_pinnate", attachment="confirmed_attached", reliability=trust),
+            )
+            for key, hint, trust in (
+                ("obs-1", "upper branch", "high"),
+                ("obs-2", "tip", reliability),
+            )
+        ]
+        outcome = _round(before, *looks[::step])
+        (detail,) = outcome.evidence.observations[2:]
+        assert detail.reliability == reliability
+        for entry in outcome.entries:
+            if entry.rechecked_id == kept:
+                assert entry.effect is LedgerEffect.REFINED
+                assert entry.observation_id == detail.observation_id
+            else:
+                assert entry.effect is LedgerEffect.CONFIRMED
+                assert entry.observation_id is None
+
     def test_a_declared_narrower_value_is_kept_beside_the_general_one(self):
         attached = {"attachment": AttachmentStatus.CONFIRMED_ATTACHED}
         before = _packet(_seen(feature="leaf.type", value="compound", **attached))
@@ -1200,6 +1233,36 @@ class TestWhatTheUploaderVouchedFor:
             vouched={("tree", "p1"): "tree"},
         )
         assert entry.effect is LedgerEffect.REFINED
+
+    @pytest.mark.parametrize(
+        ("owner", "region", "effect"),
+        [
+            ("tree", None, LedgerEffect.CONFIRMED),
+            ("tree", "other leaf", LedgerEffect.REFINED),
+            ("neighbour", None, LedgerEffect.REFINED),
+            (None, None, LedgerEffect.REFINED),
+        ],
+    )
+    def test_a_credited_refinement_cannot_raise_a_doubtful_detail_of_the_same_part(
+        self, owner, region, effect
+    ):
+        loose = _in_the_hand(
+            "compound_pinnate", "leaf.type", attachment="unknown", reliability="high", region=region
+        )
+        before = _packet(self.COMPOUND, loose)
+        said = {("tree", "p1"): "tree"}
+        if owner is not None:
+            said["in_the_hand", "p1"] = owner
+        after, entry = _merge(
+            before,
+            _check("leaf.type", rechecks="obs-1", region="tip"),
+            _result("compound_pinnate", attachment="confirmed_detached"),
+            vouched=said,
+        )
+        assert entry.effect is effect
+        if effect is LedgerEffect.CONFIRMED:
+            assert entry.observation_id is None
+            assert after == before
 
     @pytest.mark.parametrize("step", [1, -1])
     def test_a_refinement_falls_with_the_reading_another_look_disputes(self, step):
