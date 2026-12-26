@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from itertools import product
+from itertools import permutations, product
 
 import pytest
 
@@ -209,6 +209,19 @@ class TestASecondLook:
         after, entry = _merge(before, _check(rechecks="obs-1"), _result("coarse_furrowed"))
         assert entry.effect is LedgerEffect.NOT_RESOLVED
         assert after == before
+
+    @pytest.mark.parametrize("step", [1, -1])
+    def test_independent_bark_refinements_keep_their_own_trust(self, step):
+        before = _packet(_seen(region="upper trunk"), _seen("obs-2", region="base"))
+        looks = [
+            (_check(rechecks="obs-1"), _result("smooth_grey_cracked", reliability="low")),
+            (_check(rechecks="obs-2"), _result("smooth_grey_cracked", reliability="high")),
+        ]
+        outcome = _round(before, *looks[::step])
+        assert [e.effect for e in outcome.entries] == [LedgerEffect.REFINED] * 2
+        upper, base = outcome.evidence.observations[2:][::step]
+        assert observation_trust(upper) is EvidenceTrust.CAPPED_POSITIVE
+        assert observation_trust(base) is EvidenceTrust.FULL_POSITIVE
 
     def test_a_declared_narrower_value_is_kept_beside_the_general_one(self):
         attached = {"attachment": AttachmentStatus.CONFIRMED_ATTACHED}
@@ -833,27 +846,189 @@ class TestWhatTheUploaderVouchedFor:
         assert outcome.entries[0].effect is LedgerEffect.SUBJECT_UNCLEAR
         assert outcome.evidence == _packet()
 
-    def test_a_reading_lowered_twice_is_held_as_it_first_stood(self):
-        """One look brings it down to their word, and one at the loose part disputes that."""
+    @pytest.mark.parametrize("step", [1, -1])
+    @pytest.mark.parametrize("rechecks", [None, "obs-3"])
+    def test_a_reading_lowered_twice_is_held_as_it_first_stood(self, step, rechecks):
+        """The tree falls to their word and the part disputes it, in either order."""
         attached = self.LEAF.model_copy(update={"attachment": AttachmentStatus.CONFIRMED_ATTACHED})
-        outcome = _round(
-            _packet(attached),
+        before = _packet(attached, _in_the_hand()) if rechecks else _packet(attached)
+        looks = [
             (
                 _check("leaf.shape", rechecks="obs-1"),
                 _result("triangular", attachment="confirmed_detached"),
             ),
             (
-                _check("leaf.shape", subject_id="in_the_hand"),
+                _check("leaf.shape", subject_id="in_the_hand", rechecks=rechecks),
                 _result("ovate", attachment="confirmed_detached"),
             ),
-            vouched=self.SAID,
-        )
-        assert [e.effect for e in outcome.entries] == [
+        ]
+        outcome = _round(before, *looks[::step], vouched=self.SAID)
+        tree, part = outcome.entries[::step]
+        assert (tree.effect, part.effect) == (
             LedgerEffect.OWNERSHIP_LOWERED,
             LedgerEffect.CONTESTED,
-        ]
+        )
+        assert tree.rechecked_id == part.rechecked_id == "obs-1"
+        assert part.observation_id == ("look-1-2" if step == 1 else "look-1-1")
+        assert outcome.evidence.observations[-1].observation_id == part.observation_id
         assert positive_observations_for(outcome.evidence, "tree") == ()
         assert outcome.objections == (attached,)
+
+    @pytest.mark.parametrize("step", [1, -1])
+    def test_a_doubtful_twig_cannot_add_a_second_witness(self, step):
+        looks = [
+            (
+                _check("leaf.shape", subject_id="in_the_hand"),
+                _result("triangular", attachment="confirmed_attached", reliability="low"),
+            ),
+            (_check("leaf.shape"), self.CANNOT_TELL),
+        ]
+        outcome = _round(_packet(), *looks[::step], vouched=self.SAID)
+        (leaf,) = positive_observations_for(outcome.evidence, "tree")
+        assert observation_trust(leaf) is EvidenceTrust.CAPPED_POSITIVE
+        assert positive_observations_for(outcome.evidence, "in_the_hand") == ()
+
+    @pytest.mark.parametrize("step", [1, -1])
+    @BOTH_NAMES
+    def test_two_first_looks_at_one_part_keep_one_specific_reading(self, step, names):
+        looks = [
+            (
+                _check("leaf.type", subject_id=subject),
+                _result(value, attachment="confirmed_detached"),
+            )
+            for subject, value in zip(names, ("compound", "compound_pinnate"), strict=True)
+        ]
+        outcome = _round(_packet(), *looks[::step], vouched=self.SAID)
+        general, specific = outcome.entries[::step]
+        assert general.effect is LedgerEffect.CONFIRMED
+        assert specific.effect is LedgerEffect.ADDED
+        (detail,) = outcome.evidence.observations
+        assert general.rechecked_id == specific.observation_id == detail.observation_id
+        assert detail.value == "compound_pinnate"
+        assert observation_trust(detail) is EvidenceTrust.CAPPED_POSITIVE
+
+    @pytest.mark.parametrize("step", [1, -1])
+    def test_two_names_cannot_add_the_same_detail_twice(self, step):
+        closer = _result("compound_pinnate", attachment="confirmed_detached")
+        looks = [
+            (_check("leaf.type", rechecks="obs-1"), closer),
+            (_check("leaf.type", subject_id="in_the_hand"), closer),
+        ]
+        outcome = _round(_packet(self.COMPOUND), *looks[::step], vouched=self.SAID)
+        assert [e.effect for e in outcome.entries[::step]] == [
+            LedgerEffect.REFINED,
+            LedgerEffect.CONFIRMED,
+        ]
+        original, detail = positive_observations_for(outcome.evidence, "tree")
+        assert original == self.COMPOUND
+        assert detail.value == "compound_pinnate"
+        assert observation_trust(detail) is EvidenceTrust.CAPPED_POSITIVE
+
+    def test_a_detail_credited_in_an_earlier_round_still_counts_once(self):
+        closer = _result("compound_pinnate", attachment="confirmed_detached")
+        first = _round(
+            _packet(self.COMPOUND),
+            (_check("leaf.type", rechecks="obs-1"), closer),
+            vouched=self.SAID,
+        )
+        again = _round(
+            first.evidence,
+            (_check("leaf.type", subject_id="in_the_hand"), closer),
+            vouched=self.SAID,
+            round_index=2,
+        )
+        assert again.evidence == first.evidence
+        assert again.entries[0].effect is LedgerEffect.CONFIRMED
+
+    def test_two_doubtful_parts_cannot_outvote_a_conflicting_look_at_the_tree(self):
+        said = {**self.SAID, ("neighbour", "p1"): "tree"}
+        looks = [
+            (
+                _check("leaf.shape"),
+                _result("ovate", attachment="confirmed_detached", reliability="low"),
+            ),
+            *[
+                (
+                    _check("leaf.shape", subject_id=subject),
+                    _result("triangular", attachment="confirmed_attached", reliability="low"),
+                )
+                for subject in ("in_the_hand", "neighbour")
+            ],
+        ]
+        for order in permutations(looks):
+            outcome = _round(_packet(), *order, vouched=said)
+            assert all(
+                observation_trust(o) is EvidenceTrust.CONTEXT_ONLY
+                for o in outcome.evidence.observations
+            )
+
+    def test_reversing_a_tree_and_part_look_keeps_the_same_support_and_objections(self):
+        """Exercise pairs of answers, including silence, doubt and ownership changes."""
+        attached = self.COMPOUND.model_copy(
+            update={"attachment": AttachmentStatus.CONFIRMED_ATTACHED}
+        )
+        loose = _in_the_hand("compound", "leaf.type")
+        answers = [
+            _result(value, **reply)
+            for value, reply in product(
+                ("compound", "compound_pinnate", "simple"),
+                (
+                    {"attachment": "confirmed_detached"},
+                    {"attachment": "confirmed_attached"},
+                    {"attachment": "confirmed_attached", "reliability": "low"},
+                    {"attachment": "confirmed_detached", "subject_match": "unclear"},
+                ),
+            )
+        ]
+        answers.extend([_result(None, outcome="not_resolvable"), _result(subject_match="other")])
+
+        def support(outcome):
+            return sorted(
+                (o.subject_id, o.value, o.attachment, observation_trust(o))
+                for o in outcome.evidence.observations
+                if observation_trust(o) is not EvidenceTrust.CONTEXT_ONLY
+            )
+
+        for tree, part in product((None, attached, self.COMPOUND), (None, loose)):
+            before = _packet(*(o for o in (tree, part) if o is not None))
+            one = _check("leaf.type", rechecks=tree.observation_id if tree else None)
+            two = _check(
+                "leaf.type",
+                subject_id="in_the_hand",
+                rechecks=part.observation_id if part else None,
+            )
+            for a, b in product(answers, repeat=2):
+                looks = [(one, a), (two, b)]
+                forward = _round(before, *looks, vouched=self.SAID)
+                reverse = _round(before, *reversed(looks), vouched=self.SAID)
+                assert support(forward) == support(reverse), (before, looks)
+                assert forward.objections == reverse.objections, (before, looks)
+
+    def test_independent_looks_keep_their_positions_and_identifiers(self):
+        attached = self.LEAF.model_copy(update={"attachment": AttachmentStatus.CONFIRMED_ATTACHED})
+        before = _packet(attached)
+        said = {("tree", "p1"): "tree", ("neighbour", "p1"): "tree"}
+        looks = [
+            (_check("leaf.shape", rechecks="obs-1"), _result("triangular", attachment="unknown")),
+            (
+                _check("leaf.shape", subject_id="neighbour"),
+                _result("ovate", attachment="confirmed_detached"),
+            ),
+            (_check("trunk.form", image_id="p2"), _result("massive")),
+        ]
+        for order in permutations(looks):
+            outcome = _round(before, *order, vouched=said)
+            ids = []
+            for n, (entry, (check, _)) in enumerate(zip(outcome.entries, order, strict=True)):
+                assert (entry.check_id, entry.subject_id) == (f"c{n}", check.subject_id)
+                if check.rechecks is None:
+                    assert entry.observation_id == f"look-1-{n + 1}"
+                    ids.append(entry.observation_id)
+            assert [o.observation_id for o in outcome.evidence.observations[1:]] == ids
+            assert [o.value for o in positive_observations_for(outcome.evidence, "tree")] == [
+                "massive"
+            ]
+            assert outcome.objections == (attached,)
 
     def test_it_does_not_answer_for_a_doubtful_leaf_the_look_calls_attached(self):
         """Not credited, it would count on the claim of a look that cannot tell whose it is."""

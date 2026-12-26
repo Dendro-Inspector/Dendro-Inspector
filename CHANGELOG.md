@@ -166,6 +166,9 @@ get entries.
   An out-of-frame leaf or an uploader's note alone can no longer push visible bark down
   the list. The count of agreeing photographs requires a trusted reading on each one.
 
+- Reversing checks of a tree and a loose part attributed to it no longer changes which
+  readings support the name. Repeating the same detail under both subjects counts once.
+
 - When two trees look alike, the next-photo request now says which feature to show.
   For example, with pine and larch still in contention, it asks for the needle attachment.
   A general view is a fallback once the comparison has no specific view left to request.

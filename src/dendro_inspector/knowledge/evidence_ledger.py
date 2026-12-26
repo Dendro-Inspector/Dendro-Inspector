@@ -495,13 +495,44 @@ def merge_results(
         and reply.subject_match is SubjectMatch.SAME
         and reply.attachment is AttachmentStatus.CONFIRMED_ATTACHED
     }
+    # Assign ids before deciding how the looks interact. Both the id of a new reading
+    # and the order of the ledger must follow the accepted checks.
+    fresh_by_check = {
+        check.check_id: _observation(check, reply, _free_id(round_index, index, taken))
+        for index, check in enumerate(checks, start=1)
+        if (reply := replies.get(check.check_id)) is not None
+    }
+
+    def priority(check: EvidenceCheck) -> tuple[int, int]:
+        """Resolve a tree's own reading before interpreting looks at its loose part."""
+        tree = vouched.get((check.subject_id, check.image_id))
+        if tree is None or not requires_attachment(check.feature):
+            return 0, 0
+        named = readings.get(check.rechecks) if check.rechecks else None
+        if named is not None and _was_read(named):
+            return (0 if check.subject_id == tree else 1), 0
+        # A clear first reading can represent both names. A doubtful one cannot.
+        fresh = fresh_by_check.get(check.check_id)
+        if fresh is None or not _creditable(fresh):
+            return 3, 0
+        # Of two compatible first readings take the detail once. The general
+        # reading then confirms it and cannot become an extra witness.
+        broader = sum(
+            _narrower(vocabulary, check.feature, fresh.value, other.value)
+            for other in fresh_by_check.values()
+            if other.image_id == check.image_id
+            and other.feature == check.feature
+            and vouched.get((other.subject_id, check.image_id)) == tree
+        )
+        return 2, -broader
+
     # Held back until it is known what else the round read there, whichever look came first.
     closer: dict[str, Observation] = {}
     # What the looks read of the parts they were asked about, also where it added no reading.
     seen: list[Observation] = []
     objections: dict[str, Observation] = {}
     entries: list[LedgerEntry] = []
-    for index, check in enumerate(checks, start=1):
+    for check in sorted(checks, key=priority):
         named = readings.get(check.rechecks) if check.rechecks is not None else None
         # A failed reading is nothing to read again: a look that names one is a first look.
         earlier = named if named is not None and _was_read(named) else None
@@ -510,7 +541,7 @@ def merge_results(
         if result is None:
             effect = LedgerEffect.NOT_RETURNED
         else:
-            fresh = _observation(check, result, _free_id(round_index, index, taken))
+            fresh = fresh_by_check[check.check_id]
             # The uploader vouches for the parts in a photograph, never for a trunk behind them.
             tree = (
                 vouched.get((check.subject_id, check.image_id))
@@ -558,7 +589,23 @@ def merge_results(
             else:
                 effect, new = LedgerEffect.ADDED, fresh
         if new is not None:
-            (closer if effect is LedgerEffect.REFINED else readings)[new.observation_id] = new
+            # The tree and the part may both refine one credited reading, in
+            # this round or in successive rounds. Count the detail only once.
+            if (
+                effect is LedgerEffect.REFINED
+                and new.attachment is AttachmentStatus.USER_ATTESTED
+                and any(
+                    prior.subject_id == new.subject_id
+                    and prior.image_id == new.image_id
+                    and prior.feature == new.feature
+                    and prior.value == new.value
+                    and _was_read(prior)
+                    for prior in (*readings.values(), *closer.values())
+                )
+            ):
+                effect, new = LedgerEffect.CONFIRMED, None
+            else:
+                (closer if effect is LedgerEffect.REFINED else readings)[new.observation_id] = new
         # A reading this round added has ruled nothing out yet.
         objects = (
             earlier is not None
@@ -584,6 +631,8 @@ def merge_results(
             )
         )
 
+    positions = {check.check_id: i for i, check in enumerate(checks)}
+    entries.sort(key=lambda entry: positions[entry.check_id])
     read_there = (*readings.values(), *seen)
     entries = [
         entry.model_copy(update={"effect": LedgerEffect.CONFIRMED, "observation_id": None})
@@ -592,6 +641,18 @@ def merge_results(
         else entry
         for entry in entries
     ]
+    # A dispute points at just one reading. When several doubtful looks
+    # stayed on loose subjects, none of them can outvote the disagreement.
+    for reading in seen:
+        tree = vouched.get((reading.subject_id, reading.image_id or ""))
+        if (
+            tree is not None
+            and (tree, reading.image_id, reading.feature) not in on_the_tree
+            and reading.is_attached
+            and reading.observation_id in readings
+            and _contradicted(reading, seen, vouched, vocabulary)
+        ):
+            readings[reading.observation_id] = _disarmed(readings[reading.observation_id])
     everything = readings | closer
     added = [everything[e.observation_id] for e in entries if e.observation_id is not None]
 
