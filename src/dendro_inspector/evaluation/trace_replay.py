@@ -56,9 +56,10 @@ What a trace does not carry is reconstructed conservatively and reported by
   makes the route unavailable, except in shadow mode, where no round follows it and no answer
   depends on it. So does a round in which today's code accepts other checks than the run did,
   because a reading is filed under the number of its check and answers no other question, or
-  gives a reading another id than the one it is cited by. ``neutral`` mode starts from the
-  evidence the investigation left and answers for the investigator with "nothing to check". A
-  run recorded without an investigation cannot be replayed with one: nobody made the looks.
+  adds other readings, or under other ids, than the recorded proposals and reviews were given.
+  ``neutral`` mode starts from the evidence the investigation left and answers for the
+  investigator with "nothing to check". A run recorded without an investigation cannot be
+  replayed with one: nobody made the looks.
 * Evidence an investigation left has no raw packet, so ``neutral`` mode hands the final
   ledger back as the extraction and does not apply the uploader's statements to it again.
   If no rounds were recorded, the packets alone must show that each merge only added
@@ -97,6 +98,7 @@ import tempfile
 from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from itertools import pairwise
 from pathlib import Path
 from typing import Any, Literal
 
@@ -112,7 +114,12 @@ from dendro_inspector.config import (
     Role,
 )
 from dendro_inspector.graph.executor import partial_trace_of
-from dendro_inspector.knowledge.evidence_hierarchy import project_observation, requires_attachment
+from dendro_inspector.knowledge.evidence_hierarchy import (
+    EvidenceTrust,
+    observation_trust,
+    project_observation,
+    requires_attachment,
+)
 from dendro_inspector.knowledge.evidence_ledger import question_key
 from dendro_inspector.observability.events import LEGACY_TRACE_SCHEMA_VERSION
 from dendro_inspector.observability.evidence_history import EvidenceRevision
@@ -455,9 +462,13 @@ def _only_added_readings(before: EvidencePacket, after: EvidencePacket) -> bool:
 def _same_witness(
     check: EvidenceCheck, reading: Observation, history: Sequence[EvidenceRevision]
 ) -> bool:
-    """Whether the check could address this subject at the end of the given history."""
+    """Whether the check was a second look at this reading, at the end of the given history.
+
+    Of its own subject a check names the reading. Another subject's it reaches only through
+    the uploader's statement, and code picks it.
+    """
     if check.subject_id == reading.subject_id:
-        return True
+        return check.rechecks == reading.observation_id
     if not requires_attachment(check.feature):
         return False
     from dendro_inspector.nodes.field_attestation import attested_parts
@@ -471,24 +482,40 @@ def _same_witness(
     return tree is not None and tree == covered.get((reading.subject_id, check.image_id))
 
 
+def _lowered(before: EvidencePacket, after: EvidencePacket) -> set[str]:
+    """The readings that counted in a packet and are not in the next one as they were."""
+    left = {observation.observation_id: observation for observation in after.observations}
+    return {
+        observation.observation_id
+        for observation in before.observations
+        if left.get(observation.observation_id) != observation
+        and observation_trust(observation) is not EvidenceTrust.CONTEXT_ONLY
+    }
+
+
 def _investigation_gap(
     trace: Mapping[str, Any], history: Sequence[EvidenceRevision], reviews: ReviewReplay | None
 ) -> str | None:
     """A changed packet needs the round that changed it, including any objections."""
     rounds = investigations_from_trace(trace)
-    # A packet audit can count observations and looks from a partial history.
-    # It only needs the round bindings when it restores an objection.
+    merged = [row for row in history if row.origin == "investigation"]
     objecting = [
         record
         for record in rounds
         if record.applied and any(entry.still_objects for entry in record.ledger)
     ]
-    if reviews is None and not objecting:
+    # A packet audit can count observations and looks from a history without its rounds. It
+    # only needs their bindings when it restores an objection, or when they lost one.
+    lost = rounds and any(
+        _lowered(before.effective, after.effective)
+        for before, after in pairwise(history)
+        if after.origin == "investigation"
+    )
+    if reviews is None and not objecting and not lost:
         return None
     if any(not record.changed_evidence for record in objecting):
         return "objections: unchanged round cannot lower a reading"
     changes = [record for record in rounds if record.changed_evidence]
-    merged = [row for row in history if row.origin == "investigation"]
     if len(changes) != len(merged):
         if (
             reviews == "neutral"
@@ -527,6 +554,12 @@ def _investigation_gap(
                 or not _same_witness(check, reading, history[:prior])
             ):
                 return f"objections: no matching original reading in round {record.round_index}"
+        held = {entry.rechecked_id for entry in record.ledger if entry.still_objects}
+        if held != _lowered(history[prior - 1].effective, revision.effective):
+            return (
+                f"objections: round {record.round_index} lowered other readings than its "
+                "ledger accounts for"
+            )
     return None
 
 
@@ -824,8 +857,9 @@ def _require_recorded_checks(
     Checks are numbered in the order they are accepted, and a recorded reading knows its check
     by that number alone. Where today's code accepts one more or one fewer, a reading would
     answer a question it was not asked. The wording of a region may differ: it does not say
-    which question was asked. The candidates and reviews that followed cite a new reading by
-    its id, so today's code has to give it the same one.
+    which question was asked. The candidates and reviews that followed a round saw the
+    readings it added and cite them by id, so today's code has to add the same ones under the
+    same ids. Nothing follows a round that was only recorded.
     """
 
     def looks(record: InvestigationRecord) -> tuple[object, ...]:
@@ -840,11 +874,10 @@ def _require_recorded_checks(
                 f"investigation: round {recorded.round_index} accepts other checks than the "
                 f"recorded readings answer{hint}"
             )
-        then, today = ids(recorded), ids(now)
-        if any(then[check_id] != today[check_id] for check_id in then.keys() & today.keys()):
+        if recorded.applied and ids(recorded) != ids(now):
             raise ReplayUnavailableError(
-                f"investigation: round {recorded.round_index} files a reading under another id "
-                "than the recorded candidates and reviews cite"
+                f"investigation: round {recorded.round_index} adds other readings, or under "
+                "other ids, than the recorded candidates and reviews were given"
             )
 
 
@@ -1101,8 +1134,7 @@ async def replay(
     Raises :class:`ReplayUnavailableError` for legacy traces without recorded reviews,
     incomplete history, evidence a neutral replay cannot carry, a trace without the settings
     it was asked to replay under, a graph route that cannot consume the recorded responses,
-    or an investigation that accepts other checks than the recorded one or files their
-    readings under other ids.
+    or an investigation that accepts other checks than the recorded one or adds other readings.
     """
     from dendro_inspector.runner import run_case
 

@@ -22,6 +22,7 @@ from dendro_inspector.evaluation.trace_replay import (
     ReplayUnavailableError,
     StoredRecord,
     fixture_from_trace,
+    objections_from_trace,
     packet_from_trace,
     replay,
     replay_gaps,
@@ -45,6 +46,7 @@ from dendro_inspector.schemas.evidence import (
     AttachmentStatus,
     AttestationStatus,
     EvidencePacket,
+    Reliability,
 )
 from dendro_inspector.schemas.input import CaseInput, ImageRef, PartAttestation
 from dendro_inspector.schemas.investigation import (
@@ -1496,8 +1498,60 @@ class TestReplay:
             then.setattr(evidence_ledger, "_free_id", lambda *_: "look-1-1")
             record = self._record(run(models))
             self._as_recorded(record, config, repo_root)
-        with pytest.raises(ReplayUnavailableError, match="round 1 files a reading under another"):
+        with pytest.raises(ReplayUnavailableError, match="round 1 adds other readings"):
             self._as_recorded(record, config, repo_root)
+
+    @pytest.fixture
+    def counted_twice(self, run, monkeypatch):
+        """A run of a ledger that kept both closer readings of one leaf. Today's keeps one."""
+
+        def _run(mode):
+            looks = [
+                _check("leaf.shape", "p2", check_id=key, rechecks=key) for key in ("obs-2", "obs-3")
+            ]
+            read = [
+                row
+                for check_id, trust in (("c1-1", "low"), ("c1-2", "high"))
+                for row in _read(
+                    "cordate_serrate",
+                    check_id=check_id,
+                    attachment="confirmed_attached",
+                    reliability=trust,
+                )["results"]
+            ]
+            models = Models(
+                evidence_extractor=_packet(BARK, *_one_leaf_read_twice()),
+                candidate_generator=[
+                    _ranked(("tilia", ["obs-2"])),
+                    _ranked(("tilia", ["obs-2", "look-1-2"])),
+                ],
+                investigator=[{"checks": looks}, STOP],
+                evidence_probe={"results": read},
+            )
+            with monkeypatch.context() as then:
+                then.setattr(evidence_ledger, "_duplicate_refinements", lambda *_, **__: set())
+                return run(models, mode)
+
+        return _run
+
+    def test_a_reading_the_candidates_cited_cannot_go_missing(
+        self, counted_twice, config, repo_root
+    ):
+        live = counted_twice(InvestigationMode.ENABLED)
+        assert _decision(live).selected_taxon == "tilia"
+        assert [entry.observation_id for entry in _rounds(live)[0].ledger] == [
+            "look-1-1",
+            "look-1-2",
+        ]
+        with pytest.raises(ReplayUnavailableError, match="round 1 adds other readings"):
+            self._as_recorded(self._record(live), config, repo_root)
+
+    def test_a_shadow_round_may_come_to_other_readings(self, counted_twice, config, repo_root):
+        """Nobody was given the readings of a round that was only recorded."""
+        live = counted_twice(InvestigationMode.SHADOW)
+        state = self._as_recorded(self._record(live), config, repo_root)
+        assert state.investigations[0].ledger != _rounds(live)[0].ledger
+        assert state.decisions == live.state.decisions
 
     def test_a_setting_that_changes_the_checks_is_named_with_the_reason(
         self, run, config, repo_root
@@ -1615,6 +1669,42 @@ class TestReplay:
         with pytest.raises(ReplayUnavailableError, match="objections:"):
             fixture_from_trace(trace, reviews=reviews)
         assert any(gap.startswith("objections:") for gap in replay_gaps(trace, reviews))
+
+    @pytest.fixture
+    def disputed_beside_a_poor_one(self, run):
+        """The trusted acorn is disputed. Beside it is one nobody could make out."""
+        scene = _with_a_reading_against_beech("fruit.type", "acorn")
+        poor = {"attachment": "confirmed_attached", "reliability": "low", "visibility": "obscured"}
+        scene["observations"].append(_seen("obs-10", "fruit.type", "acorn", "p2", **poor))
+        return run(
+            Models(
+                evidence_extractor=scene,
+                candidate_generator=_ranked(("fagus", ["obs-1"])),
+                investigator=[{"checks": [_check("fruit.type", "p2", rechecks="obs-9")]}, STOP],
+                evidence_probe=_read("winged_samara"),
+            )
+        )
+
+    @pytest.mark.parametrize(
+        ("damage", "reason"),
+        [
+            ({"rechecked_id": "obs-10"}, "objections: no matching original reading in round 1"),
+            ({"still_objects": False}, "objections: round 1 lowered other readings"),
+        ],
+        ids=["moved_to_the_reading_beside_it", "lost"],
+    )
+    def test_an_objection_belongs_to_the_reading_that_was_lowered(
+        self, disputed_beside_a_poor_one, damage, reason
+    ):
+        trace = self._record(disputed_beside_a_poor_one).trace
+        assert objections_from_trace(trace)[0].reliability is Reliability.HIGH
+        trace["investigations"][0]["ledger"][0].update(damage)
+        with pytest.raises(ReplayUnavailableError, match=reason):
+            packet_from_trace(trace)
+        for reviews in ("recorded", "neutral"):
+            with pytest.raises(ReplayUnavailableError, match=reason):
+                fixture_from_trace(trace, reviews=reviews)
+            assert any(gap.startswith(reason) for gap in replay_gaps(trace, reviews))
 
     def test_an_identical_reading_on_another_tree_cannot_inherit_an_objection(self, run):
         scene = _with_a_reading_against_beech("fruit.type", "acorn")

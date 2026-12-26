@@ -689,20 +689,24 @@ overfitting: the fixtures are synthetic and the case documents a rule rather tha
 A run made with an [investigation](model-roles.md#adaptive-investigation-experimental)
 enabled replays under `--settings recorded --reviews recorded`: the recorded plans and probe
 reports are checked and merged again by today's code, so a change to the merging rules shows
-up offline. A recorded reading answers one check and is cited by one id, so a record in which
-today's code accepts other checks than the run did, or gives a reading another id, is reported
-`replay_unavailable`. So is one in which a call of the investigation failed, because its
-response was not recorded. A failed `shadow` call does not prevent a replay: no round follows
-it, and the answer does not depend on it.
+up offline. A recorded reading answers one check, and the candidates and reviews after a round
+were given the readings it added and cite them by id. A record is therefore reported
+`replay_unavailable` when today's code accepts other checks than the run did, adds other
+readings, or gives one another id. So is one in which a call of the investigation failed,
+because its response was not recorded. A `shadow` round prevents no replay by failing or by
+coming to other readings: no round follows it, and the answer does not depend on it.
 
 Each recorded review must cite the latest evidence available at the end of its pass. A retry
 that adds nothing can review the same packet again. Each changed packet must match its
 investigation round. A preserved objection must identify both the accepted check and the
-original reading, including its photograph, feature and earlier value. A check of a loose
-part can refer to its tree's reading only when the uploader's statement links them.
+original reading, including its photograph, feature and earlier value. A check of the same
+subject must have named that very reading. A check of a loose part can refer to its tree's
+reading only when the uploader's statement links them. A trusted reading that a round lowered
+must have its objection in that round.
 
 A packet audit can count readings from a partial history when it has no objections to
-restore. If a packet or a recorded objection fails validation, `coverage-audit` records
+restore and the recorded rounds account for every trusted reading they lowered. If a packet
+or a recorded objection fails validation, `coverage-audit` records
 `audit_unavailable_reason` and continues with the other cases. The stored answer remains
 available for grading. The damaged packet contributes no observation counts or replayed
 answer. The loss audit lists its file among the skipped inputs.
