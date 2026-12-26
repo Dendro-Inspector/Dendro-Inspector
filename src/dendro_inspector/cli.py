@@ -565,6 +565,10 @@ def coverage_audit_command(
         raise typer.BadParameter("must be 'configured' or 'recorded'", param_hint="--settings")
 
     config = load_config()
+    # As in `eval`: without this a warning about an unreadable record would not name its file.
+    configure_logging(
+        config.observability.log_level, json_output=config.observability.emit_json_logs
+    )
     # The policy options this command was given. They override the configured settings
     # here, and each record's recorded settings when the replay runs under those.
     overrides: dict[str, object] = {}

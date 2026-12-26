@@ -633,6 +633,14 @@ def test_a_record_that_cannot_be_read_is_named_and_left_out(
     assert named == {*unreadable, "no_file"}
 
 
+def test_the_command_names_a_file_it_leaves_out(tmp_path, monkeypatch):
+    monkeypatch.setattr(logging.getLogger("dendro_inspector"), "handlers", [])
+    (tmp_path / "broken.json").write_text("{", encoding="utf-8")
+    result = CliRunner().invoke(app, ["coverage-audit", str(tmp_path)])
+    assert result.exit_code == 0
+    assert "broken.json" in result.stderr
+
+
 def test_a_path_that_does_not_exist_is_refused(tmp_path):
     asked = [str(tmp_path), str(tmp_path / "mistyped.json")]
     assert CliRunner().invoke(app, ["coverage-audit", *asked]).exit_code == 2
