@@ -96,7 +96,8 @@ from __future__ import annotations
 import json
 import tempfile
 from collections import Counter
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from itertools import pairwise
 from pathlib import Path
@@ -123,7 +124,7 @@ from dendro_inspector.knowledge.evidence_hierarchy import (
 from dendro_inspector.knowledge.evidence_ledger import question_key
 from dendro_inspector.observability.events import LEGACY_TRACE_SCHEMA_VERSION
 from dendro_inspector.observability.evidence_history import EvidenceRevision
-from dendro_inspector.providers.base import GRAPH_RETRY_INDEX
+from dendro_inspector.providers.base import GRAPH_RETRY_INDEX, StructuredOutputError
 from dendro_inspector.providers.fake import UnscriptedCallError
 from dendro_inspector.schemas.evidence import (
     AttachmentStatus,
@@ -228,6 +229,23 @@ class ReplayUnavailableError(ValueError):
     """The trace lacks what the requested replay needs, and nothing may stand in for it."""
 
 
+@contextmanager
+def reading_trace() -> Iterator[None]:
+    """Refuse a stored record that does not have the shape the code inside reads.
+
+    Much of a trace is read by key before any contract has checked it, so a damaged row
+    surfaces as a missing key, a wrong type or a number that is none. Only decoding belongs in
+    here: around anything else this would report a bug as a damaged record.
+    """
+    try:
+        yield
+    except (ReplayUnavailableError, ValidationError):
+        raise
+    except (AttributeError, LookupError, TypeError, ValueError) as exc:
+        msg = f"trace: damaged or unknown shape ({type(exc).__name__}: {exc})"
+        raise ReplayUnavailableError(msg) from exc
+
+
 def _recorded_settings(trace: Mapping[str, Any]) -> tuple[Mapping[str, Any], Mapping[str, Any]]:
     """The escalation and graph settings a trace recorded, or two empty mappings."""
     recorded = (trace.get("runtime_identity") or {}).get("config") or {}
@@ -323,6 +341,7 @@ def load_record(path: Path) -> StoredRecord | None:
     return record_from_payload(json.loads(path.read_text(encoding="utf-8")), path)
 
 
+@reading_trace()
 def record_from_payload(payload: Any, path: Path) -> StoredRecord | None:
     """Shared decoder for callers that also need metadata from the surrounding record."""
     result = payload.get("result") if isinstance(payload, dict) else None
@@ -333,11 +352,17 @@ def record_from_payload(payload: Any, path: Path) -> StoredRecord | None:
         return None
     response = result.get("response") or {}
     upload = payload.get("upload") or {}
+    decisions = tuple(response.get("decisions") or ())
+    if not all(
+        isinstance(row, dict) and isinstance(row.get("selected_taxon"), str | None)
+        for row in decisions
+    ):
+        raise ReplayUnavailableError(f"response: invalid decisions in {path}")
     return StoredRecord(
         case_id=str(payload.get("case_id") or trace.get("case_id") or path.stem),
         source=str(path),
         trace=trace,
-        decisions=tuple(response.get("decisions") or ()),
+        decisions=decisions,
         field_context=bool(upload.get("field_context")),
     )
 
@@ -1134,14 +1159,17 @@ async def replay(
     Raises :class:`ReplayUnavailableError` for legacy traces without recorded reviews,
     incomplete history, evidence a neutral replay cannot carry, a trace without the settings
     it was asked to replay under, a graph route that cannot consume the recorded responses,
-    or an investigation that accepts other checks than the recorded one or adds other readings.
+    an investigation that accepts other checks than the recorded one or adds other readings,
+    or a damaged record.
     """
     from dendro_inspector.runner import run_case
 
-    if settings == "recorded":
-        config = config_as_recorded(record.trace, config, graph_overrides)
-    hint = _settings_hint(record.trace, config) if settings == "configured" else ""
-    fixture = fixture_from_trace(record.trace, reviews=reviews)
+    with reading_trace():
+        if settings == "recorded":
+            config = config_as_recorded(record.trace, config, graph_overrides)
+        hint = _settings_hint(record.trace, config) if settings == "configured" else ""
+        fixture = fixture_from_trace(record.trace, reviews=reviews)
+        case = _case_input(record, reviews)
     with tempfile.TemporaryDirectory() as directory:
         fixtures = Path(directory)
         (fixtures / "trace-replay.json").write_text(json.dumps(fixture), encoding="utf-8")
@@ -1153,7 +1181,10 @@ async def replay(
             }
         )
         try:
-            result = await run_case(_case_input(record, reviews), config=replay_config, root=root)
+            result = await run_case(case, config=replay_config, root=root)
+        except StructuredOutputError as exc:
+            # The record scripted every response, so the one that no contract accepts is its own.
+            raise ReplayUnavailableError(f"recorded_response: {str(exc).splitlines()[0]}") from exc
         except UnscriptedCallError as exc:
             if "response_sequences" not in fixture:
                 raise

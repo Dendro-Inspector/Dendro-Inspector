@@ -40,12 +40,14 @@ from dendro_inspector.evaluation.trace_replay import (
     load_record,
     packet_from_trace,
     proposals_from_trace,
+    reading_trace,
     replay,
     replay_fidelity,
     replay_gaps,
 )
 from dendro_inspector.knowledge.coverage_audit import CoverageAudit, audit_packet
 from dendro_inspector.knowledge.loader import KnowledgeBase
+from dendro_inspector.observability.logging import get_logger
 from dendro_inspector.schemas.candidates import CandidateSet
 from dendro_inspector.schemas.taxon import Resolution
 
@@ -203,32 +205,38 @@ async def build_reports(
     for path in collect_paths(paths):
         try:
             record = load_record(path)
-        except (ValueError, UnicodeDecodeError):
+        except ValueError as exc:
+            get_logger("coverage_audit").warning(
+                "stored_record_not_readable", extra={"source": str(path), "reason": str(exc)}
+            )
             continue
         if record is None:
             continue
         audit_reason = None
         try:
-            packet = packet_from_trace(record.trace)
+            with reading_trace():
+                packet = packet_from_trace(record.trace)
+                proposals = _proposals(record)
+                mismatches = replay_fidelity(record)
         except (ReplayUnavailableError, ValidationError) as exc:
             audit_reason = (
                 str(exc)
                 if isinstance(exc, ReplayUnavailableError)
-                else "evidence: invalid packet or investigation record"
+                else "evidence: invalid packet, proposal or investigation record"
             )
             audit = CoverageAudit(observations=())
-            mismatches: tuple[str, ...] = ()
+            mismatches = ()
         else:
-            audit = audit_packet(packet, knowledge, _proposals(record))
-            mismatches = replay_fidelity(record)
+            audit = audit_packet(packet, knowledge, proposals)
         replayed: tuple[DecisionRow, ...] = ()
         unavailable = with_replay and audit_reason is not None
         reason = audit_reason if with_replay else None
         plan = None
         gaps: tuple[str, ...] = (reason,) if reason is not None else ()
         if with_replay and not unavailable:
-            gaps = replay_gaps(record.trace, reviews)
             try:
+                with reading_trace():
+                    gaps = replay_gaps(record.trace, reviews)
                 state = await replay(
                     record,
                     config=config,

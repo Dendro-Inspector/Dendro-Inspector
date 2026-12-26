@@ -179,6 +179,9 @@ get entries.
   original reading or accepted check, and a round that would add other readings today than
   the recorded answer was based on. A retry can still review unchanged evidence.
 
+- `coverage-audit` and `loss-audit` continue past a stored run with a damaged row and report
+  it as unavailable or skipped. One such file used to end the whole audit.
+
 - When two trees look alike, the next-photo request now says which feature to show.
   For example, with pine and larch still in contention, it asks for the needle attachment.
   A general view is a fallback once the comparison has no specific view left to request.

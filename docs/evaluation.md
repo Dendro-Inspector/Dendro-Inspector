@@ -705,11 +705,13 @@ reading only when the uploader's statement links them. A trusted reading that a 
 must have its objection in that round.
 
 A packet audit can count readings from a partial history when it has no objections to
-restore and the recorded rounds account for every trusted reading they lowered. If a packet
-or a recorded objection fails validation, `coverage-audit` records
+restore and the recorded rounds account for every trusted reading they lowered. If a packet,
+a proposal, a recorded objection or another row it reads is damaged, `coverage-audit` records
 `audit_unavailable_reason` and continues with the other cases. The stored answer remains
 available for grading. The damaged packet contributes no observation counts or replayed
-answer. The loss audit lists its file among the skipped inputs.
+answer. Damage in a part that only the replay reads costs the replay alone. A record that
+cannot be read at all is left out, with a warning that names its file. The loss audit lists
+both kinds among the skipped inputs.
 
 A neutral replay starts from the evidence the investigation left and makes no look.
 If the rounds are missing, neutral replay can still use a complete history that shows each
