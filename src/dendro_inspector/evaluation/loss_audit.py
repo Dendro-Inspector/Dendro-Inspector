@@ -278,7 +278,10 @@ def summarise(reports: Iterable[LossReport]) -> dict[str, Any]:
             }
             for name in _LOSSES
         },
-        "open_features_without_a_name": dict(features.most_common()),
+        # The text report prints the first twelve, so ties must not change with the hash seed.
+        "open_features_without_a_name": dict(
+            sorted(features.items(), key=lambda item: (-item[1], item[0]))
+        ),
         "looks": dict(Counter(effect for row in rows for effect in row.looks).most_common()),
     }
 

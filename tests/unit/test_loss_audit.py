@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -194,6 +195,20 @@ def test_every_open_feature_in_view_is_counted_however_many_there_are(audit, kno
     report = audit(_revision(1, _packet(*in_view), taxa=taxa))
     assert {f"tree:{feature}" for feature in telling} <= set(report.open_on_a_visible_organ)
     assert telling <= set(summarise([report])["open_features_without_a_name"])
+
+
+def test_open_features_count_once_per_record_and_break_ties_by_name(audit):
+    report = audit(_revision(1, _packet(SMOOTH)))
+    first = replace(
+        report, open_on_a_visible_organ=("tree:leaf.type", "other:leaf.type", "tree:bark.texture")
+    )
+    second = replace(report, open_on_a_visible_organ=("tree:bark.pattern", "tree:bark.texture"))
+    for records in ((first, second), (second, first)):
+        assert list(summarise(records)["open_features_without_a_name"].items()) == [
+            ("bark.texture", 2),
+            ("bark.pattern", 1),
+            ("leaf.type", 1),
+        ]
 
 
 def test_a_name_on_one_photograph_counts_only_where_there_were_more(audit):
