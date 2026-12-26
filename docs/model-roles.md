@@ -3,7 +3,7 @@
 - **Status:** Current
 - **Owner:** Dendro Inspector maintainers
 - **Date:** 2026-09-06
-- **Last-verified:** 2026-12-24
+- **Last-verified:** 2026-12-26
 
 Three logical roles. Business logic names only these; which vendor and model satisfies each is
 configuration.
@@ -442,6 +442,10 @@ question. It is `off` by default.
    it or contradict it, cards the evidence opens and nobody proposed included; features that
    would separate them and are unread; how many photographs stand behind each reading that
    matters; readings that cannot describe one tree; photographs nothing was read from.
+   Questions about organs seen in a photograph come first. A leaf whose shape is unresolved
+   can prompt a closer look. A leaf mentioned only by the uploader or reported out of frame
+   cannot give that photograph priority. Agreement counts each photograph once and requires
+   a trusted reading on it.
 2. The **investigator** sees that board and the photographs, and decides. It may take up an
    open question, ask something the board does not list, test the leader's own evidence,
    raise an alternative, or stop. There is no order or quota to satisfy.

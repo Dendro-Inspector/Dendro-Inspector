@@ -162,6 +162,10 @@ get entries.
 
 ### Fixed
 
+- Investigation questions and the loss audit now give priority to organs seen in a photo.
+  An out-of-frame leaf or an uploader's note alone can no longer push visible bark down
+  the list. The count of agreeing photographs requires a trusted reading on each one.
+
 - When two trees look alike, the next-photo request now says which feature to show.
   For example, with pine and larch still in contention, it asks for the needle attachment.
   A general view is a fallback once the comparison has no specific view left to request.
