@@ -397,16 +397,41 @@ def _recheck(
             )
         weaker = _weaker(earlier.attachment, fresh.attachment)
         fresh = fresh.model_copy(update={"attachment": weaker})
-    # Trusted above the general reading, a narrower one would raise it under another name. And
-    # beside a reading that contradicts it, it would answer an objection of that photograph.
+    # Trusted above the general reading, a narrower one would raise it under another name.
     if (
         _narrower(vocabulary, earlier.feature, fresh.value, earlier.value)
         and observation_trust(fresh) <= observation_trust(earlier)
         and (not attested or _creditable(fresh))
-        and all(vocabulary.compatible(earlier.feature, fresh.value, other) for other in elsewhere)
     ):
         return LedgerEffect.REFINED, earlier, fresh
     return LedgerEffect.CONFIRMED, earlier, None
+
+
+def _contradicted(
+    closer: Observation,
+    readings: Iterable[Observation],
+    vouched: Mapping[tuple[str, str], str],
+    vocabulary: ValueVocabulary,
+) -> bool:
+    """Whether anything read in that photograph speaks against a ``closer`` value.
+
+    Added all the same, the value would answer that objection. A tree and the loose parts
+    vouched for as its own are one witness, so a reading of either can object.
+    """
+
+    def whose(reading: Observation) -> str:
+        if not requires_attachment(reading.feature):
+            return reading.subject_id
+        return vouched.get((reading.subject_id, reading.image_id or ""), reading.subject_id)
+
+    return any(
+        other.feature == closer.feature
+        and other.image_id == closer.image_id
+        and whose(other) == whose(closer)
+        and _was_read(other)
+        and not vocabulary.compatible(closer.feature, closer.value, other.value)
+        for other in readings
+    )
 
 
 def _as_read(result: CheckResult, listed: Collection[str] | None) -> CheckResult:
@@ -470,6 +495,8 @@ def merge_results(
         and reply.subject_match is SubjectMatch.SAME
         and reply.attachment is AttachmentStatus.CONFIRMED_ATTACHED
     }
+    # Held back until it is known what else the round read there, whichever look came first.
+    closer: dict[str, Observation] = {}
     objections: dict[str, Observation] = {}
     entries: list[LedgerEntry] = []
     for index, check in enumerate(checks, start=1):
@@ -527,7 +554,7 @@ def merge_results(
             else:
                 effect, new = LedgerEffect.ADDED, fresh
         if new is not None:
-            readings[new.observation_id] = new
+            (closer if effect is LedgerEffect.REFINED else readings)[new.observation_id] = new
         # A reading this round added has ruled nothing out yet.
         objects = (
             earlier is not None
@@ -553,9 +580,19 @@ def merge_results(
             )
         )
 
+    everything = readings | closer
+    entries = [
+        entry.model_copy(update={"effect": LedgerEffect.CONFIRMED, "observation_id": None})
+        if entry.observation_id in closer
+        and _contradicted(closer[entry.observation_id], everything.values(), vouched, vocabulary)
+        else entry
+        for entry in entries
+    ]
+    added = [everything[e.observation_id] for e in entries if e.observation_id is not None]
+
     payload = evidence.model_dump(mode="python")
-    payload["observations"] = tuple(readings.values())
-    read_now = {row.feature for row_id, row in readings.items() if row_id not in recorded}
+    payload["observations"] = (*(readings[o.observation_id] for o in evidence.observations), *added)
+    read_now = {observation.feature for observation in added}
     payload["absent_features"] = tuple(
         feature for feature in evidence.absent_features if feature not in read_now
     )

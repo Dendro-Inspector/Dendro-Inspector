@@ -38,6 +38,7 @@ from dendro_inspector.schemas.taxon import Provenance, ValueRefinement, ValueVoc
 VOCABULARY = ValueVocabulary(
     refinements=(
         ValueRefinement(feature="leaf.type", value="compound_pinnate", broader="compound"),
+        ValueRefinement(feature="leaf.type", value="compound_palmate", broader="compound"),
         ValueRefinement(feature="bark.texture", value="smooth_grey_cracked", broader="smooth_grey"),
         ValueRefinement(feature="wood.colour_zones", value="two_distinct", broader="two"),
         ValueRefinement(feature="rays.visibility", value="prominent_broad", broader="prominent"),
@@ -265,6 +266,21 @@ class TestASecondLook:
         )
         assert (entry.effect, entry.value) == (LedgerEffect.CONFIRMED, "compound_pinnate")
         assert after == before
+
+    def test_two_narrower_values_that_contradict_each_other_are_both_left_out(self):
+        attached = {"feature": "leaf.type", "attachment": AttachmentStatus.CONFIRMED_ATTACHED}
+        before = _packet(
+            _seen(value="compound", **attached), _seen("obs-2", value="compound", **attached)
+        )
+        looks = [
+            (_check("leaf.type", rechecks=name), _result(value, attachment="confirmed_attached"))
+            for name, value in (("obs-1", "compound_pinnate"), ("obs-2", "compound_palmate"))
+        ]
+        outcome = _round(before, *looks)
+        assert [(e.effect, e.observation_id) for e in outcome.entries] == [
+            (LedgerEffect.CONFIRMED, None)
+        ] * 2
+        assert outcome.evidence == before
 
     @pytest.mark.parametrize(
         ("owned", "seen"),
@@ -877,6 +893,18 @@ class TestWhatTheUploaderVouchedFor:
         assert entry.effect is LedgerEffect.REFINED
         assert (after, entry) == _merge(_packet(before), check, closer)
 
+    def test_and_with_it_has_to_fit_the_loose_leaf_as_well(self):
+        """By their word both are leaves of one tree, and a closer value must agree with both."""
+        leaf = _seen(
+            feature="leaf.type", value="compound", attachment=AttachmentStatus.CONFIRMED_ATTACHED
+        )
+        before = _packet(leaf, _in_the_hand("simple", "leaf.type"))
+        closer = _result("compound_pinnate", attachment="confirmed_attached")
+        check = _check("leaf.type", rechecks="obs-1")
+        assert _merge(before, check, closer)[1].effect is LedgerEffect.REFINED
+        after, entry = _merge(before, check, closer, vouched=self.SAID)
+        assert (after, entry.effect) == (before, LedgerEffect.CONFIRMED)
+
     @pytest.mark.parametrize(
         ("earlier", "value", "seen", "left"),
         [
@@ -910,12 +938,21 @@ class TestWhatTheUploaderVouchedFor:
         feature="leaf.type", value="compound", attachment=AttachmentStatus.USER_ATTESTED
     )
 
+    NEIGHBOURS = _seen(
+        "obs-4",
+        "leaf.type",
+        "simple",
+        subject_id="neighbour",
+        attachment=AttachmentStatus.CONFIRMED_ATTACHED,
+    )
+
+    @pytest.mark.parametrize("beside", [(), (NEIGHBOURS,)], ids=["", "beside_a_neighbours"])
     @pytest.mark.parametrize(
         ("asked_of", "rechecks"), [("tree", "obs-1"), ("in_the_hand", None)], ids=["", "the_part"]
     )
-    def test_a_closer_reading_of_a_credited_part_is_credited_too(self, asked_of, rechecks):
+    def test_a_closer_reading_of_a_credited_part_is_credited_too(self, asked_of, rechecks, beside):
         after, entry = _merge(
-            _packet(self.COMPOUND),
+            _packet(self.COMPOUND, *beside),
             _check("leaf.type", subject_id=asked_of, rechecks=rechecks),
             _result("compound_pinnate", attachment="confirmed_detached"),
             vouched=self.SAID,
@@ -925,6 +962,65 @@ class TestWhatTheUploaderVouchedFor:
         assert [observation_trust(o) for o in positive_observations_for(after, "tree")] == [
             EvidenceTrust.CAPPED_POSITIVE
         ] * 2
+
+    @pytest.mark.parametrize("attachment", ["confirmed_attached", "confirmed_detached"])
+    @pytest.mark.parametrize(
+        ("asked_of", "rechecks"), [("tree", "obs-1"), ("in_the_hand", "obs-3")]
+    )
+    def test_a_refinement_cannot_overrule_the_same_part_under_its_other_name(
+        self, asked_of, rechecks, attachment
+    ):
+        before = _packet(self.COMPOUND, _in_the_hand("simple", "leaf.type"))
+        after, entry = _merge(
+            before,
+            _check("leaf.type", subject_id=asked_of, rechecks=rechecks),
+            _result("compound_pinnate", attachment=attachment),
+            vouched=self.SAID,
+        )
+        assert (entry.effect, entry.rechecked_id) == (LedgerEffect.CONFIRMED, "obs-1")
+        assert after == before
+
+    def test_a_disagreement_is_not_excused_by_the_same_part_under_its_other_name(self):
+        before = _packet(self.COMPOUND, _in_the_hand("simple", "leaf.type"))
+        after, entry = _merge(
+            before,
+            _check("leaf.type", rechecks="obs-1"),
+            _result("simple", attachment="confirmed_detached"),
+            vouched=self.SAID,
+        )
+        assert entry.effect is LedgerEffect.CONTESTED
+        assert positive_observations_for(after, "tree") == ()
+
+    def test_an_unrelated_leaf_does_not_block_a_refinement(self):
+        before = _packet(self.COMPOUND, _in_the_hand("simple", "leaf.type"))
+        _, entry = _merge(
+            before,
+            _check("leaf.type", rechecks="obs-1"),
+            _result("compound_pinnate", attachment="confirmed_detached"),
+            vouched={("tree", "p1"): "tree"},
+        )
+        assert entry.effect is LedgerEffect.REFINED
+
+    @pytest.mark.parametrize("step", [1, -1])
+    def test_a_refinement_falls_with_the_reading_another_look_disputes(self, step):
+        """Both looks are of one round, and which of them was made first changes nothing."""
+        looks = [
+            (
+                _check("leaf.type", rechecks="obs-1"),
+                _result("compound_pinnate", attachment="confirmed_detached"),
+            ),
+            (
+                _check("leaf.type", subject_id="in_the_hand"),
+                _result("simple", attachment="confirmed_detached"),
+            ),
+        ]
+        outcome = _round(_packet(self.COMPOUND), *looks[::step], vouched=self.SAID)
+        assert [e.effect for e in outcome.entries][::step] == [
+            LedgerEffect.CONFIRMED,
+            LedgerEffect.CONTESTED,
+        ]
+        assert [o.value for o in outcome.evidence.observations] == ["compound", "simple"]
+        assert positive_observations_for(outcome.evidence, "tree") == ()
 
     @pytest.mark.parametrize("attachment", ["confirmed_attached", "confirmed_detached"])
     @pytest.mark.parametrize("doubt", [{"reliability": "low"}, {"visibility": "obscured"}])

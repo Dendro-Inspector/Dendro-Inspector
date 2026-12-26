@@ -458,7 +458,7 @@ question. It is `off` by default.
 | --- | --- |
 | A feature nobody had read there | One new observation, under the same trust rules as any other |
 | The same value again | Nothing. One photograph agreeing with itself is not a second witness |
-| A declared narrower value | Added beside the general one if it counts for no more than that one does and contradicts nothing else read there; otherwise nothing |
+| A declared narrower value | Code keeps the detail only if it stays within the original trust level and agrees with every other reading of that feature in the photograph, including those of the same round and of loose parts covered by the same statement; otherwise nothing |
 | A different value | Both stay in the packet and neither supports anything; the answer says so |
 | The part is not attached, or it is another tree | The reading no longer supports anything, or counts on the uploader's word if they vouched for the part |
 | Either of these two, of a reading that ruled a tree out | That tree stays ruled out, whatever else is disputed |

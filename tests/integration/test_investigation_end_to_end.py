@@ -748,6 +748,47 @@ class TestAPartTheUploaderVouchedFor:
         assert any(f"({FRUIT} / winged_samara)" in line for line in said)
         assert not any("on your word" in line for line in said)
 
+    @pytest.mark.parametrize("step", [1, -1])
+    def test_a_closer_look_does_not_outlast_the_reading_it_was_a_closer_look_at(
+        self, run, told, step
+    ):
+        """Another look of the same round says that the leaf in the hand is another leaf."""
+        leaf = {"subject_id": "in_the_hand", "attachment": "confirmed_detached"}
+        packet = _trunk_and_a_loose_part()
+        packet["observations"] = [
+            _seen("obs-1", "bark.texture", "grey_brown_fissured"),
+            _seen("obs-2", "leaf.shape", "cordate", "p2", **leaf),
+            # Too doubtful to credit, so the part stays a subject that can be asked about.
+            _seen("obs-3", "leaf.margin", "serrate", "p2", **{**leaf, "reliability": "low"}),
+        ]
+        looks = [
+            (_check("leaf.shape", "p2", rechecks="obs-2"), "cordate_serrate"),
+            (_check("leaf.shape", "p2", subject_id="in_the_hand", check_id="part"), "oval_serrate"),
+        ]
+
+        def named_after(*made):
+            in_the_hand = {"subject_match": "same", "attachment": "confirmed_detached"}
+            replies = [
+                _read(value, check_id=f"c1-{n}", **in_the_hand)["results"][0]
+                for n, (_, value) in enumerate(made, start=1)
+            ]
+            result = run(
+                Models(
+                    evidence_extractor=packet,
+                    candidate_generator=[
+                        _ranked(("tilia", ["obs-1", "obs-2"])),
+                        _ranked(("tilia", ["obs-1", "obs-2", "look-1-1", "look-1-2"])),
+                    ],
+                    investigator=[{"checks": [check for check, _ in made]}, STOP],
+                    evidence_probe={"results": replies},
+                ),
+                given=told,
+            )
+            return self._of_the_tree(result)[:2]
+
+        assert named_after(looks[0]) == (DecisionStatus.PROBABLE, "tilia")
+        assert named_after(*looks[::step])[0] not in NAMED
+
     def test_it_does_not_say_which_part_a_look_saw_beside_somebody_elses(self, run, told):
         """The first round finds another tree's leaf there, and the second is told no more."""
         models = Models(
