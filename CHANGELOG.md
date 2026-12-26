@@ -180,8 +180,8 @@ get entries.
   round, original reading or accepted check, and a round that would add other readings today
   than the recorded answer was based on. A retry can still review unchanged evidence.
 
-- `coverage-audit` and `loss-audit` continue past a stored run with a damaged row and report
-  it as unavailable or skipped. One such file used to end the whole audit.
+- `coverage-audit` and `loss-audit` continue past a stored run that is damaged or cannot be
+  opened, and name it. One such file used to end the whole audit.
 
 - The trace also records model calls that failed, with the kind of error, and names the token
   and cost counters that an attempt left out. A run that went on without an answer used to

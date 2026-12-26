@@ -584,6 +584,7 @@ _REVIEWS = RECORDED_TRACE["review_rounds"][0]
         ({"plan": "gone"}, "trace"),
         ({"review_rounds": ["gone"]}, "trace"),
         ({"review_rounds": [{**_REVIEWS, "round": "first"}]}, "trace"),
+        ({"review_rounds": [{**_REVIEWS, "round": 1e999}]}, "trace"),
         (
             {
                 "review_rounds": [
@@ -593,7 +594,7 @@ _REVIEWS = RECORDED_TRACE["review_rounds"][0]
             "recorded_response",
         ),
     ],
-    ids=["plan", "round", "round_number", "status"],
+    ids=["plan", "round", "round_number", "endless_number", "status"],
 )
 def test_what_only_the_replay_reads_costs_only_the_replay(
     tmp_path, config, repo_root, knowledge, damage, reason
@@ -625,10 +626,16 @@ def test_a_record_that_cannot_be_read_is_named_and_left_out(
     for name, decisions in unreadable.items():
         stored = {"result": {"trace": TRACE, "response": {"decisions": decisions}}}
         (tmp_path / f"{name}.json").write_text(json.dumps(stored), encoding="utf-8")
+    (tmp_path / "no_file.json").mkdir()
     (good,) = _audited(tmp_path, {}, config, repo_root, knowledge)
     assert good.case_id == "good"
     named = {Path(row.source).stem for row in caplog.records if hasattr(row, "source")}
-    assert named == set(unreadable)
+    assert named == {*unreadable, "no_file"}
+
+
+def test_a_path_that_does_not_exist_is_refused(tmp_path):
+    asked = [str(tmp_path), str(tmp_path / "mistyped.json")]
+    assert CliRunner().invoke(app, ["coverage-audit", *asked]).exit_code == 2
 
 
 def test_coverage_replay_with_recorded_reviews(tmp_path, monkeypatch):

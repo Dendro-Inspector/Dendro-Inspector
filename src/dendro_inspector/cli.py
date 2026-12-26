@@ -468,7 +468,8 @@ def draft_card_command(
 @app.command(name="coverage-audit")
 def coverage_audit_command(
     paths: Annotated[
-        list[Path], typer.Argument(help="Stored case records (*.full.json) or directories.")
+        list[Path],
+        typer.Argument(exists=True, help="Stored case records (*.full.json) or directories."),
     ],
     replay_records: Annotated[
         bool,

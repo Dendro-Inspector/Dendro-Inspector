@@ -203,7 +203,7 @@ async def build_reports(
     for path in collect_paths(paths):
         try:
             record = load_record(path)
-        except ValueError as exc:
+        except (OSError, ValueError) as exc:
             get_logger("coverage_audit").warning(
                 "stored_record_not_readable", extra={"source": str(path), "reason": str(exc)}
             )
