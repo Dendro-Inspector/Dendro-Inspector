@@ -311,7 +311,11 @@ class StoredRecord:
 
 def load_record(path: Path) -> StoredRecord | None:
     """Read a ``*.full.json`` case record, or ``None`` when it carries no trace."""
-    payload = json.loads(path.read_text(encoding="utf-8"))
+    return record_from_payload(json.loads(path.read_text(encoding="utf-8")), path)
+
+
+def record_from_payload(payload: Any, path: Path) -> StoredRecord | None:
+    """Shared decoder for callers that also need metadata from the surrounding record."""
     result = payload.get("result") if isinstance(payload, dict) else None
     trace = result.get("trace") if isinstance(result, dict) else None
     if not isinstance(result, dict) or not isinstance(trace, dict):

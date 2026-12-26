@@ -30,6 +30,10 @@ get entries.
   each evidence revision); older traces still load. The bundle has two new node prompts, so a
   manifest of your own has to be re-sealed once with `dendro prompt-seal --write`.
 
+- **`dendro compare-runs`.** Compare two saved graph runs against the same labels offline.
+  See which cases gained or lost a correct genus, which gained or lost a wrong one, and
+  how costs changed. The report lists exclusions and cases paired by ID alone.
+
 - **`dendro loss-audit`.** Counts, over stored runs and without labels or model calls, where a
   hypothesis or a piece of evidence was lost: unread photographs, readings a correction
   dropped, cards nobody weighed, telling features left unread, names resting on one

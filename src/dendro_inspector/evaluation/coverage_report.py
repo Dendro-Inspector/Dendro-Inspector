@@ -151,6 +151,16 @@ def _stored_rows(record: StoredRecord, knowledge: KnowledgeBase) -> tuple[Decisi
     return tuple(rows)
 
 
+def grade_stored(
+    record: StoredRecord, knowledge: KnowledgeBase, label: ReferenceLabel | None
+) -> tuple[tuple[DecisionRow, ...], ReferenceLabel | None, Grade | None]:
+    """Read and grade the recorded answers without a replay or evidence audit."""
+    rows = _stored_rows(record, knowledge)
+    reference = _reference(knowledge, label)
+    grade = grade_record(_answers(rows), reference) if reference is not None else None
+    return rows, reference, grade
+
+
 def _proposals(record: StoredRecord) -> tuple[CandidateSet, ...]:
     return tuple(
         CandidateSet.model_validate(proposal) for proposal in proposals_from_trace(record.trace)
@@ -224,8 +234,9 @@ async def build_reports(
                     )
                     for decision in state.decisions
                 )
-        stored = _stored_rows(record, knowledge)
-        reference = _reference(knowledge, (labels or {}).get(record.case_id))
+        stored, reference, stored_grade = grade_stored(
+            record, knowledge, (labels or {}).get(record.case_id)
+        )
         reports.append(
             RecordReport(
                 case_id=record.case_id,
@@ -236,9 +247,7 @@ async def build_reports(
                 replayed=replayed,
                 label=reference.genus if reference is not None else None,
                 reference=reference,
-                stored_grade=(
-                    grade_record(_answers(stored), reference) if reference is not None else None
-                ),
+                stored_grade=stored_grade,
                 replayed_grade=(
                     grade_record(_answers(replayed), reference)
                     if reference is not None and with_replay and not unavailable

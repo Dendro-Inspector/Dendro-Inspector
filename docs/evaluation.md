@@ -3,7 +3,7 @@
 - **Status:** Current
 - **Owner:** Dendro Inspector maintainers
 - **Date:** 2026-11-20
-- **Last-verified:** 2026-12-24
+- **Last-verified:** 2026-12-26
 
 ```bash
 dendro eval --suite public            # summary
@@ -123,6 +123,37 @@ cited and supplied IDs; coverage reports do not infer image validity from trace 
 The implementation and synthetic regression cases are
 [`label_scoring.py`](../src/dendro_inspector/evaluation/label_scoring.py) and
 [`test_label_scoring.py`](../tests/unit/test_label_scoring.py).
+
+## Compare two stored graph runs
+
+```bash
+dendro compare-runs runs/base/cases runs/trial/cases --labels references.json --json-out runs/comparison.json
+```
+
+Use the same labels as for `coverage-audit`. Each input can be one batch case record, one
+`dendro inspect --json` export, or a directory containing them. The command reads saved
+answers offline. It makes no model calls and runs no replay. Keep each run in its own
+directory. Model-alone, validated and hybrid experiments have their own evaluators because
+the graph trace can cover only part of their cost.
+
+The command pairs cases by ID, even when filenames differ. Duplicate, missing or conflicting
+IDs in a run are errors. When both batch records supply `dataset.sha256`, the hashes must
+match. Check the photographs yourself for cases in `paired_by_id_only`. These lack one or
+both hashes. A case missing from either run, a missing label, a failed inspection, an absent
+decision, an unresolved target or a different image goes in `excluded` with its reason.
+A decision that withholds a name is still an answer and stays in the comparison. With no
+eligible pairs the command writes the requested report and exits with status 1.
+
+Read `correct_gained` alongside `correct_lost` and `wrong_added` alongside `wrong_removed`.
+A correct name changing to a wrong name counts in both relevant totals. The JSON includes
+each pair's two outcomes, including unchanged answers, and both grading summaries over the
+same cases. Labels with no established genus have a separate count of unsupported guesses.
+The cost totals for request attempts, input plus output tokens, elapsed milliseconds and
+provider-reported US dollars each give their own number of pairs. A pair contributes to
+a metric only when both runs recorded it.
+
+For a held-out comparison choose one case per physical tree in advance. Matching IDs alone
+cannot establish independent sampling or show a change is statistically significant.
 
 ## Replay with the recorded reviews
 

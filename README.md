@@ -413,6 +413,7 @@ Changes are decided by measurement, at levels that answer different questions:
 | Conformance suite, `dendro eval --suite public` | Hand-built cases replayed from recorded provider responses | Does the machinery follow its contracts, and does any claim outrun its evidence tier? | CI, on every pull request and every push to `main` |
 | Offline replay, `dendro coverage-audit --replay` | Traces of earlier live runs | What would another policy have answered on the same evidence, with no model call? | Locally, on your own traces |
 | Loss audit, `dendro loss-audit` | The same traces, without labels | Where did a hypothesis or a piece of evidence drop out? | Locally, on your own traces |
+| [Paired comparison](docs/evaluation.md#compare-two-stored-graph-runs), `dendro compare-runs` | Two saved graph runs and shared labels | Which cases gained or lost a correct name, and how did errors and costs change? | Locally, offline |
 | Labelled live runs, `dendro coverage-audit --labels` | Real photographs with a reference genus | How often is the name right, wrong, broader than the label, or missing? | Locally; the maintainers' photographs are not redistributable |
 
 The first is a conformance and regression suite, not an accuracy benchmark: its cases are
