@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 from pathlib import Path
 from typing import Any
 
@@ -12,6 +13,7 @@ from typer.testing import CliRunner
 
 from dendro_inspector.cli import app
 from dendro_inspector.config import DEFAULT_DOMAIN_PROMPT_PATH, DEFAULT_PROMPT_MANIFEST_PATH
+from dendro_inspector.evaluation.coverage_report import build_reports
 from dendro_inspector.evaluation.runner import load_cases
 from dendro_inspector.evaluation.trace_replay import (
     MISSING_FROM_LEGACY_TRACE,
@@ -532,6 +534,101 @@ class TestRecordedReviewReplay:
             ("standing_tree", SubjectKind.LOG),
             ("background", SubjectKind.STANDING_TREE),
         ]
+
+
+def _audited(folder: Path, damaged: dict[str, Any], config, repo_root, knowledge, **options: Any):
+    """The reports on a folder with one damaged record and a good one after it."""
+    for name, trace in (("broken", damaged), ("good", RECORDED_TRACE)):
+        (folder / f"{name}.json").write_text(
+            json.dumps({"case_id": name, "result": {"trace": trace}}), encoding="utf-8"
+        )
+    return asyncio.run(build_reports([folder], knowledge, config=config, root=repo_root, **options))
+
+
+_READING, _VALIDATION = TRACE["evidence_observations"][0], TRACE["candidate_validations"][0]
+
+
+@pytest.mark.parametrize("with_replay", [True, False])
+@pytest.mark.parametrize(
+    ("damage", "reason"),
+    [
+        ({"evidence_observations": ["gone"]}, "trace"),
+        ({"evidence_observations": [{**_READING, "trust": {}, "reliability": "?"}]}, "evidence"),
+        ({"evidence_context": "gone"}, "trace"),
+        ({"evidence_context": {"subjects": [{"kind": "standing_tree"}]}}, "trace"),
+        ({"candidate_validations": [{**_VALIDATION, "admitted": [{"score": "weak"}]}]}, "trace"),
+        ({"candidate_validations": [{**_VALIDATION, "proposed_taxa": ["Not an id"]}]}, "evidence"),
+    ],
+    ids=["reading", "grade", "context", "subject", "admission", "proposal"],
+)
+def test_a_damaged_record_does_not_end_the_audit_of_the_others(
+    tmp_path, config, repo_root, knowledge, damage, reason, with_replay
+):
+    broken, good = _audited(
+        tmp_path, {**TRACE, **damage}, config, repo_root, knowledge, with_replay=with_replay
+    )
+    assert (broken.audit_unavailable_reason or "").startswith(f"{reason}: ")
+    assert broken.audit.observations == broken.replayed == ()
+    assert broken.replay_unavailable is with_replay
+    assert good.audit_unavailable_reason is None
+    assert len(good.audit.observations) == 2
+    assert bool(good.replayed) is with_replay
+
+
+_REVIEWS = RECORDED_TRACE["review_rounds"][0]
+
+
+@pytest.mark.parametrize(
+    ("damage", "reason"),
+    [
+        ({"plan": "gone"}, "trace"),
+        ({"review_rounds": ["gone"]}, "trace"),
+        ({"review_rounds": [{**_REVIEWS, "round": "first"}]}, "trace"),
+        (
+            {
+                "review_rounds": [
+                    {**_REVIEWS, "reviewers": [_recorded_reviewer("confidence", status="gone")]}
+                ]
+            },
+            "recorded_response",
+        ),
+    ],
+    ids=["plan", "round", "round_number", "status"],
+)
+def test_what_only_the_replay_reads_costs_only_the_replay(
+    tmp_path, config, repo_root, knowledge, damage, reason
+):
+    broken, good = _audited(
+        tmp_path,
+        {**RECORDED_TRACE, **damage},
+        config,
+        repo_root,
+        knowledge,
+        with_replay=True,
+        reviews="recorded",
+    )
+    assert (broken.replay_unavailable_reason or "").startswith(f"{reason}: ")
+    assert broken.audit_unavailable_reason is None
+    assert len(broken.audit.observations) == 2
+    assert good.replayed
+
+
+def test_a_record_that_cannot_be_read_is_named_and_left_out(
+    tmp_path, config, repo_root, knowledge, monkeypatch, caplog
+):
+    monkeypatch.setattr(logging.getLogger("dendro_inspector"), "propagate", True)
+    unreadable: dict[str, Any] = {
+        "answers": "gone",
+        "answer": ["gone"],
+        "name": [{"selected_taxon": ["pinus"]}],
+    }
+    for name, decisions in unreadable.items():
+        stored = {"result": {"trace": TRACE, "response": {"decisions": decisions}}}
+        (tmp_path / f"{name}.json").write_text(json.dumps(stored), encoding="utf-8")
+    (good,) = _audited(tmp_path, {}, config, repo_root, knowledge)
+    assert good.case_id == "good"
+    named = {Path(row.source).stem for row in caplog.records if hasattr(row, "source")}
+    assert named == set(unreadable)
 
 
 def test_coverage_replay_with_recorded_reviews(tmp_path, monkeypatch):

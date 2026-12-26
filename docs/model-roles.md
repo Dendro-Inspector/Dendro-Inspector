@@ -3,7 +3,7 @@
 - **Status:** Current
 - **Owner:** Dendro Inspector maintainers
 - **Date:** 2026-09-06
-- **Last-verified:** 2026-12-24
+- **Last-verified:** 2026-12-26
 
 Three logical roles. Business logic names only these; which vendor and model satisfies each is
 configuration.
@@ -442,6 +442,10 @@ question. It is `off` by default.
    it or contradict it, cards the evidence opens and nobody proposed included; features that
    would separate them and are unread; how many photographs stand behind each reading that
    matters; readings that cannot describe one tree; photographs nothing was read from.
+   Questions about organs seen in a photograph come first. A leaf whose shape is unresolved
+   can prompt a closer look. A leaf mentioned only by the uploader or reported out of frame
+   cannot give that photograph priority. Agreement counts each photograph once and requires
+   a trusted reading on it.
 2. The **investigator** sees that board and the photographs, and decides. It may take up an
    open question, ask something the board does not list, test the leader's own evidence,
    raise an alternative, or stop. There is no order or quota to satisfy.
@@ -476,9 +480,20 @@ the uploader vouched for is not taken away by a close view that cannot show the 
 word covers the parts in that photograph and not a trunk behind them, whether or not the
 extraction could read them: what a look makes out there counts for the tree they named, with
 the same cap. The tree and its loose part are one witness, so two looks that disagree about
-it support nothing, whichever of the two was asked about. A part that a look sees on the tree
-itself counts as it would without their word. Where somebody else's part is in the photograph
-too, their word does not say whose part a look saw that could not tell.
+it support nothing, whichever of the two was asked about. Code settles rechecks of the
+tree's own reading first. If both looks give compatible first readings of a part, it keeps
+the clearer reading and any compatible detail once. The ledger and observation IDs still
+follow the order of the accepted checks.
+
+A detail read more closely counts once per region: that of the reading the look was pointed
+at, however the check words it. Within a round the lower level of trust is kept, whichever
+check came first. What an earlier round added stands, so another look cannot raise it. A part
+nobody could place on the tree does not displace the same detail seen on it. Different
+regions, such as the base and the top of a trunk, can still support separate readings.
+
+A part that a look sees on the tree itself counts as it would without their word. Where
+somebody else's part is in the photograph too, their word does not say whose part a look
+saw that could not tell.
 
 **What it can change for the worse.** Every look is another chance of a misreading, and a
 misread distinguishing feature can earn a wrong name that the released graph would have

@@ -30,6 +30,11 @@ get entries.
   each evidence revision); older traces still load. The bundle has two new node prompts, so a
   manifest of your own has to be re-sealed once with `dendro prompt-seal --write`.
 
+- **`dendro compare-runs`.** Compare two saved graph runs against the same labels offline.
+  See which cases gained or lost a correct genus, which gained or lost a wrong one, and
+  how costs changed. The report lists exclusions and cases paired by ID alone. A cost counts
+  only where every call and attempt of both runs reported it.
+
 - **`dendro loss-audit`.** Counts, over stored runs and without labels or model calls, where a
   hypothesis or a piece of evidence was lost: unread photographs, readings a correction
   dropped, cards nobody weighed, telling features left unread, names resting on one
@@ -161,6 +166,26 @@ get entries.
   replays only the photographs its evidence names.
 
 ### Fixed
+
+- Investigation questions and the loss audit now give priority to organs seen in a photo.
+  An out-of-frame leaf or an uploader's note alone can no longer push visible bark down
+  the list. The count of agreeing photographs requires a trusted reading on each one.
+
+- Reversing checks of a tree and a loose part attributed to it no longer changes which
+  readings support the name. Repeating the same detail under both subjects counts once.
+  A detail read again at the same spot keeps the lower trust level, and a later round cannot
+  raise it.
+
+- Offline replay flags a review tied to stale or future evidence, a dispute that lost its
+  original reading or accepted check, and a round that would add other readings today than
+  the recorded answer was based on. A retry can still review unchanged evidence.
+
+- `coverage-audit` and `loss-audit` continue past a stored run with a damaged row and report
+  it as unavailable or skipped. One such file used to end the whole audit.
+
+- The trace also records model calls that failed, with the kind of error, and names the token
+  and cost counters that an attempt left out. A run that went on without an answer used to
+  look cheaper than it was. Traces move to schema 8; older ones still load.
 
 - When two trees look alike, the next-photo request now says which feature to show.
   For example, with pine and larch still in contention, it asks for the needle attachment.

@@ -38,8 +38,10 @@ GRAPH_VERSION = "1.0.0a1"
 #: "not recorded", never "no review ran". Version 5 adds `runtime_identity`. Version 6 adds
 #: `photo_coverage` to each evidence revision; without it photo coverage is unknown. Version 7
 #: adds `investigations` and each evidence revision's `origin`; before it every revision is an
-#: extraction and no investigation existed.
-TRACE_SCHEMA_VERSION = 7
+#: extraction and no investigation existed. Version 8 records a call that failed (`failure`)
+#: and names the counters an attempt left out (`incomplete_usage`); before it such a call is
+#: missing, and the counters of a call that took several attempts may be too low.
+TRACE_SCHEMA_VERSION = 8
 LEGACY_TRACE_SCHEMA_VERSION = 1
 
 
@@ -75,6 +77,14 @@ class ProviderCallRecord(Contract):
             "repaired or died on. Field paths and error kinds only, never response bodies."
         ),
     )
+    failure: str | None = Field(
+        default=None,
+        max_length=120,
+        description=(
+            "Class of the error this call ended with, or None when it returned an answer. The "
+            "error's text stays out, because it can quote the provider."
+        ),
+    )
     duration_ms: float | None = Field(default=None, ge=0)
     #: Provider-reported accounting, summed over every attempt this call made, because
     #: `duration_ms` spans them all. `None` means the provider reported nothing, which is a
@@ -106,6 +116,13 @@ class ProviderCallRecord(Contract):
         default=None,
         ge=0,
         description="Cost as the provider reported it. Never estimated from a price table.",
+    )
+    incomplete_usage: tuple[str, ...] = Field(
+        default=(),
+        description=(
+            "Counters above that at least one attempt did not report. Such a number is the sum "
+            "of the other attempts, so the call used that much or more."
+        ),
     )
 
 

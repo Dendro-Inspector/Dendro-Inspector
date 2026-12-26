@@ -600,6 +600,38 @@ def coverage_audit_command(
     typer.echo(coverage_report.render_text(reports))
 
 
+@app.command(name="compare-runs")
+def compare_runs_command(
+    baseline: Annotated[Path, typer.Argument(exists=True, help="Baseline record or directory.")],
+    trial: Annotated[Path, typer.Argument(exists=True, help="Trial record or directory.")],
+    labels: Annotated[
+        Path, typer.Option("--labels", help="Reference labels as for coverage-audit.")
+    ],
+    json_output: Annotated[
+        Path | None, typer.Option("--json-out", help="Write all paired outcomes and exclusions.")
+    ] = None,
+) -> None:
+    """Compare stored answers and costs on matching labelled cases, offline."""
+    from dendro_inspector.evaluation import compare_runs, label_scoring
+
+    try:
+        report = compare_runs.compare(
+            baseline,
+            trial,
+            label_scoring.load_labels(labels),
+            KnowledgeBase(load_config().knowledge),
+        )
+    except (OSError, ValueError) as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    if json_output is not None:
+        json_output.write_text(
+            json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+        )
+    typer.echo(compare_runs.render_text(report))
+    if not report["pairs"]:
+        raise typer.Exit(code=1)
+
+
 @app.command(name="loss-audit")
 def loss_audit_command(
     paths: Annotated[

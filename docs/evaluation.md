@@ -3,7 +3,7 @@
 - **Status:** Current
 - **Owner:** Dendro Inspector maintainers
 - **Date:** 2026-11-20
-- **Last-verified:** 2026-12-24
+- **Last-verified:** 2026-12-26
 
 ```bash
 dendro eval --suite public            # summary
@@ -123,6 +123,43 @@ cited and supplied IDs; coverage reports do not infer image validity from trace 
 The implementation and synthetic regression cases are
 [`label_scoring.py`](../src/dendro_inspector/evaluation/label_scoring.py) and
 [`test_label_scoring.py`](../tests/unit/test_label_scoring.py).
+
+## Compare two stored graph runs
+
+```bash
+dendro compare-runs runs/base/cases runs/trial/cases --labels references.json --json-out runs/comparison.json
+```
+
+Use the same labels as for `coverage-audit`. Each input can be one batch case record, one
+`dendro inspect --json` export, or a directory containing them. The command reads saved
+answers offline. It makes no model calls and runs no replay. Keep each run in its own
+directory. Model-alone, validated and hybrid experiments have their own evaluators because
+the graph trace can cover only part of their cost.
+
+The command pairs cases by ID, even when filenames differ. Duplicate, missing or conflicting
+IDs in a run are errors. When both batch records supply `dataset.sha256`, the hashes must
+match. Check the photographs yourself for cases in `paired_by_id_only`. These lack one or
+both hashes. A case missing from either run, a missing label, a failed inspection, an absent
+decision, an unresolved target or a different image goes in `excluded` with its reason.
+A decision that withholds a name is still an answer and stays in the comparison. With no
+eligible pairs the command writes the requested report and exits with status 1.
+
+Read `correct_gained` alongside `correct_lost` and `wrong_added` alongside `wrong_removed`.
+A correct name changing to a wrong name counts in both relevant totals. The JSON includes
+each pair's two outcomes, including unchanged answers, and both grading summaries over the
+same cases. Labels with no established genus have a separate count of unsupported guesses.
+The cost totals for request attempts, input plus output tokens, elapsed milliseconds and
+provider-reported US dollars each give their own number of pairs. A pair contributes to
+a metric only when both runs recorded it for every call and attempt, because a total that
+leaves one out makes the run look cheaper than it was. A call that failed counts too. Traces
+before schema 8 do not show such a call, nor whether each attempt of a repaired call reported
+its usage: a run that went on after a failed call gives no totals but its elapsed time, and
+one with a repaired call gives no tokens or dollars. A
+[vision shadow](architecture.md#independent-vision-assessment-shadow-experiment) keeps its own
+account and is not part of these totals.
+
+For a held-out comparison choose one case per physical tree in advance. Matching IDs alone
+cannot establish independent sampling or show a change is statistically significant.
 
 ## Replay with the recorded reviews
 
@@ -658,12 +695,34 @@ overfitting: the fixtures are synthetic and the case documents a rule rather tha
 A run made with an [investigation](model-roles.md#adaptive-investigation-experimental)
 enabled replays under `--settings recorded --reviews recorded`: the recorded plans and probe
 reports are checked and merged again by today's code, so a change to the merging rules shows
-up offline. A recorded reading answers one check and is cited by one id, so a record in which
-today's code accepts other checks than the run did, or gives a reading another id, is reported
-`replay_unavailable`. So is one in which a call of the investigation failed, because its
-response was not recorded. A failed `shadow` call does not prevent a replay: no round follows
-it, and the answer does not depend on it.
+up offline. A recorded reading answers one check, and the candidates and reviews after a round
+were given the readings it added and cite them by id. A record is therefore reported
+`replay_unavailable` when today's code accepts other checks than the run did, adds other
+readings, or gives one another id. So is one in which a call of the investigation failed,
+because its response was not recorded. A `shadow` round prevents no replay by failing or by
+coming to other readings: no round follows it, and the answer does not depend on it.
+
+Each recorded review must cite the latest evidence available at the end of its pass. A retry
+that adds nothing can review the same packet again. Each changed packet must match its
+investigation round. A preserved objection must identify both the accepted check and the
+original reading, including its photograph, feature and earlier value. A check of the same
+subject must have named that very reading. A check of a loose part can refer to its tree's
+reading only when the uploader's statement links them. A trusted reading that a round lowered
+must have its objection in that round.
+
+A packet audit can count readings from a partial history when it has no objections to
+restore and the recorded rounds account for every trusted reading they lowered. If a packet,
+a proposal, a recorded objection or another row it reads is damaged, `coverage-audit` records
+`audit_unavailable_reason` and continues with the other cases. The stored answer remains
+available for grading. The damaged packet contributes no observation counts or replayed
+answer. Damage in a part that only the replay reads costs the replay alone. A record that
+cannot be read at all is left out, with a warning that names its file. The loss audit lists
+both kinds among the skipped inputs.
+
 A neutral replay starts from the evidence the investigation left and makes no look.
+If the rounds are missing, neutral replay can still use a complete history that shows each
+investigation only added readings and removed their features from the list of absences.
+Changes to earlier readings require the rounds so that objections can be accounted for.
 Traces recorded with it off cannot show what an investigation would have found. Nobody made
 the looks, and no replay can invent them.
 

@@ -374,6 +374,26 @@ def test_a_run_that_never_decided_is_not_counted_as_unnamed(audit, tmp_path, kno
     assert [Path(name).name for name in skipped] == ["broken.json", "notes.json"]
 
 
+@pytest.mark.parametrize(
+    "damage",
+    [
+        {"evidence_history": [], "evidence_observations": ["gone"]},
+        {"evidence_history": [], "candidate_validations": [{"proposed_taxa": ["fagus"]}]},
+        {"review_rounds": ["gone"]},
+        {"decision_derivations": ["gone"]},
+    ],
+    ids=["reading", "proposal", "review", "derivation"],
+)
+def test_a_damaged_record_is_named_and_the_others_are_counted(audit, tmp_path, knowledge, damage):
+    audit(_revision(1, _packet(SMOOTH)))
+    record = json.loads((tmp_path / "stored.json").read_text(encoding="utf-8"))
+    record["result"]["trace"].update(damage)
+    (tmp_path / "broken.json").write_text(json.dumps(record), encoding="utf-8")
+    reports, skipped = audit_paths([tmp_path], knowledge)
+    assert summarise(reports)["records"] == 1
+    assert [Path(name).name for name in skipped] == ["broken.json"]
+
+
 def test_the_command_prints_the_counts_and_writes_the_records(
     audit, tmp_path, monkeypatch, repo_root
 ):

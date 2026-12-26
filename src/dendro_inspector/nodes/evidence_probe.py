@@ -29,6 +29,7 @@ from dendro_inspector.knowledge.evidence_hierarchy import project_observation
 from dendro_inspector.knowledge.evidence_ledger import (
     merge_results,
     photographs_with_foreign_parts,
+    refined_readings,
 )
 from dendro_inspector.knowledge.taxon_cards import card_value_vocabulary
 from dendro_inspector.nodes._support import case_image_inputs, locale_of
@@ -277,6 +278,11 @@ async def run(state: GraphState, ctx: NodeContext) -> GraphState:
             for image_id in photographs_with_foreign_parts(
                 past.accepted, _by_check(past.report), vouched
             )
+        },
+        refined={
+            detail: origin
+            for past in state.investigations
+            for detail, origin in refined_readings(past.accepted, past.ledger).items()
         },
     )
     record = record.model_copy(

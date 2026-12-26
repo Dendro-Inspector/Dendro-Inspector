@@ -93,7 +93,8 @@ class PivotalReading(Contract):
     distinguishes: tuple[Identifier, ...] = ()
     contradicts: tuple[Identifier, ...] = ()
     photographs_agreeing: int = Field(
-        ge=0, description="Distinct photographs with this reading for this subject."
+        ge=0,
+        description="Distinct photographs with a trusted reading of this value for this subject.",
     )
 
 
