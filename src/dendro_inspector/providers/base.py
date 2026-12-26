@@ -13,7 +13,7 @@ import io
 import sys
 import time
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from functools import lru_cache
 from importlib.util import find_spec
 from pathlib import Path
@@ -88,6 +88,17 @@ class UsageSink:
     #: which node is expensive wants the other. Providers that hide nothing report ``None``.
     reasoning_output_tokens: int | None = None
     reported_cost_usd: float | None = None
+    #: The counters each attempt reported, in order.
+    _reported: list[set[str]] = field(default_factory=list)
+
+    def start_attempt(self) -> None:
+        self._reported.append(set())
+
+    @property
+    def incomplete(self) -> tuple[str, ...]:
+        """The counters some attempts reported and others did not: a part, not the total."""
+        names: set[str] = set().union(*self._reported)
+        return tuple(sorted(n for n in names if any(n not in one for one in self._reported)))
 
     def record(
         self,
@@ -116,6 +127,16 @@ class UsageSink:
             self.reasoning_output_tokens, reasoning_output_tokens
         )
         self.reported_cost_usd = _accumulate_cost(self.reported_cost_usd, reported_cost_usd)
+        if self._reported:
+            counters = {
+                "input_tokens": input_tokens,
+                "cached_input_tokens": cached_input_tokens,
+                "cache_write_input_tokens": cache_write_input_tokens,
+                "output_tokens": output_tokens,
+                "reasoning_output_tokens": reasoning_output_tokens,
+                "reported_cost_usd": reported_cost_usd,
+            }
+            self._reported[-1].update(n for n, value in counters.items() if value is not None)
 
 
 def usage_sink_of(metadata: Mapping[str, Any]) -> UsageSink | None:
@@ -552,6 +573,9 @@ async def request_structured(
     rather than degrading a result, so a broken model never masquerades as an uncertain
     tree.
 
+    Every call leaves one record, however it ended: an attempt that was refused, timed out or
+    was cancelled was still made, and a run that goes on without the answer has to count it.
+
     ``cache_prefix_chars`` is advisory and reaches adapters through call metadata: how much
     of the leading prompt is byte-identical across every node in the case.
     """
@@ -571,8 +595,34 @@ async def request_structured(
     allowed = max_retries + 1
     extended = False
 
+    def record_call(attempts: int, failure: str | None = None) -> None:
+        if recorder is None:
+            return
+        recorder.record_provider_call(
+            ProviderCallRecord(
+                role=role,
+                adapter=provider.adapter_name,
+                model=provider.model,
+                node=node,
+                response_model=response_model.__name__,
+                attempts=attempts,
+                validation_failures=validation_failures,
+                failure=failure,
+                duration_ms=(time.perf_counter() - started) * 1000.0,
+                input_tokens=usage.input_tokens,
+                cached_input_tokens=usage.cached_input_tokens,
+                cache_write_input_tokens=usage.cache_write_input_tokens,
+                output_tokens=usage.output_tokens,
+                reasoning_output_tokens=usage.reasoning_output_tokens,
+                reported_cost_usd=usage.reported_cost_usd,
+                incomplete_usage=usage.incomplete,
+                validation_errors=tuple(validation_errors[:_MAX_RECORDED_ERRORS]),
+            )
+        )
+
     attempt = 0
     while attempt < allowed:
+        usage.start_attempt()
         try:
             result = await provider.generate_structured(
                 role=role,
@@ -594,49 +644,14 @@ async def request_structured(
                 allowed += 1
                 extended = True
             continue
+        except BaseException as exc:
+            record_call(attempt + 1, type(exc).__name__)
+            raise
 
-        if recorder is not None:
-            recorder.record_provider_call(
-                ProviderCallRecord(
-                    role=role,
-                    adapter=provider.adapter_name,
-                    model=provider.model,
-                    node=node,
-                    response_model=response_model.__name__,
-                    attempts=attempt + 1,
-                    validation_failures=validation_failures,
-                    duration_ms=(time.perf_counter() - started) * 1000.0,
-                    input_tokens=usage.input_tokens,
-                    cached_input_tokens=usage.cached_input_tokens,
-                    cache_write_input_tokens=usage.cache_write_input_tokens,
-                    output_tokens=usage.output_tokens,
-                    reasoning_output_tokens=usage.reasoning_output_tokens,
-                    reported_cost_usd=usage.reported_cost_usd,
-                    validation_errors=tuple(validation_errors[:_MAX_RECORDED_ERRORS]),
-                )
-            )
+        record_call(attempt + 1)
         return result
 
-    if recorder is not None:
-        recorder.record_provider_call(
-            ProviderCallRecord(
-                role=role,
-                adapter=provider.adapter_name,
-                model=provider.model,
-                node=node,
-                response_model=response_model.__name__,
-                attempts=attempt,
-                validation_failures=validation_failures,
-                duration_ms=(time.perf_counter() - started) * 1000.0,
-                input_tokens=usage.input_tokens,
-                cached_input_tokens=usage.cached_input_tokens,
-                cache_write_input_tokens=usage.cache_write_input_tokens,
-                output_tokens=usage.output_tokens,
-                reasoning_output_tokens=usage.reasoning_output_tokens,
-                reported_cost_usd=usage.reported_cost_usd,
-                validation_errors=tuple(validation_errors[:_MAX_RECORDED_ERRORS]),
-            )
-        )
+    record_call(attempt, StructuredOutputError.__name__)
     msg = (
         f"{provider.adapter_name} returned unusable structured output for node {node!r} "
         f"after {attempt} attempt(s): {last_error}"

@@ -1242,6 +1242,9 @@ class TestShadow:
         shadow = run(Models(**scripted), InvestigationMode.SHADOW)
         assert shadow.response == run(Models(), InvestigationMode.OFF).response
         assert _rounds(shadow)[0].stop_reason is StopReason.PROVIDER_FAILED
+        # The answer goes without the call. The account of what the run used does not.
+        calls = [call for event in shadow.trace.events for call in event.provider_calls]
+        assert [call.node for call in calls if call.failure == "ProviderUnavailableError"] == [node]
         # Enabled, the answer would rest on the call, so its failure is the run's.
         with pytest.raises(ProviderUnavailableError):
             run(Models(**scripted))

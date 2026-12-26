@@ -150,7 +150,13 @@ each pair's two outcomes, including unchanged answers, and both grading summarie
 same cases. Labels with no established genus have a separate count of unsupported guesses.
 The cost totals for request attempts, input plus output tokens, elapsed milliseconds and
 provider-reported US dollars each give their own number of pairs. A pair contributes to
-a metric only when both runs recorded it.
+a metric only when both runs recorded it for every call and attempt, because a total that
+leaves one out makes the run look cheaper than it was. A call that failed counts too. Traces
+before schema 8 do not show such a call, nor whether each attempt of a repaired call reported
+its usage: a run that went on after a failed call gives no totals but its elapsed time, and
+one with a repaired call gives no tokens or dollars. A
+[vision shadow](architecture.md#independent-vision-assessment-shadow-experiment) keeps its own
+account and is not part of these totals.
 
 For a held-out comparison choose one case per physical tree in advance. Matching IDs alone
 cannot establish independent sampling or show a change is statistically significant.

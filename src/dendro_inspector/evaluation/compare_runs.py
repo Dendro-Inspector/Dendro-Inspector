@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import math
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -18,6 +18,7 @@ from dendro_inspector.evaluation.label_scoring import (
 )
 from dendro_inspector.evaluation.trace_replay import record_from_payload
 from dendro_inspector.knowledge.loader import KnowledgeBase
+from dendro_inspector.schemas.investigation import StopReason
 
 
 @dataclass(frozen=True, slots=True)
@@ -28,7 +29,11 @@ class _Run:
 
 
 def _cost(trace: Mapping[str, Any]) -> dict[str, int | float | None]:
-    """Keep missing accounting distinct from a measured zero, including legacy traces."""
+    """Keep missing accounting distinct from a measured zero, including legacy traces.
+
+    A number that leaves out a call or an attempt makes the run look cheaper than it was, so
+    it counts as missing too.
+    """
 
     def measured(value: object) -> int | float | None:
         if isinstance(value, bool):
@@ -56,20 +61,38 @@ def _cost(trace: Mapping[str, Any]) -> dict[str, int | float | None]:
     calls = [call for event in events for call in event["provider_calls"]]
     if not all(isinstance(call, dict) for call in calls):
         return totals
+    rounds = trace.get("investigations")
+    if (
+        isinstance(rounds, list)
+        and any(
+            isinstance(row, dict) and row.get("stop_reason") == StopReason.PROVIDER_FAILED
+            for row in rounds
+        )
+        and not any(call.get("failure") for call in calls)
+    ):
+        # Before trace schema 8 a call that failed left no record, and this run went on after one.
+        return totals
 
-    def total(*fields: str) -> int | float | None:
+    def used(call: Mapping[str, Any], counter: str) -> int | float | None:
+        partial = call.get("incomplete_usage")
+        if isinstance(partial, list):
+            return None if counter in partial else measured(call.get(counter))
+        # An older trace does not say whether each attempt of a call reported the counter.
+        return None if (measured(call.get("attempts")) or 1) > 1 else measured(call.get(counter))
+
+    def total(amounts: Iterable[int | float | None]) -> int | float | None:
         count: int | float = 0
-        for call in calls:
-            for field in fields:
-                amount = measured(call.get(field, 1 if field == "attempts" else None))
-                if amount is None:
-                    return None
-                count += amount
+        for amount in amounts:
+            if amount is None:
+                return None
+            count += amount
         return count
 
-    totals["requests"] = total("attempts")
-    totals["tokens"] = total("input_tokens", "output_tokens")
-    totals["reported_cost_usd"] = total("reported_cost_usd")
+    totals["requests"] = total(measured(call.get("attempts", 1)) for call in calls)
+    totals["tokens"] = total(
+        used(call, counter) for call in calls for counter in ("input_tokens", "output_tokens")
+    )
+    totals["reported_cost_usd"] = total(used(call, "reported_cost_usd") for call in calls)
     return totals
 
 

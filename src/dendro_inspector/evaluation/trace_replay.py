@@ -1197,6 +1197,7 @@ async def replay(
             f"{call.role}:{call.node}"
             for event in result.trace.events
             for call in event.provider_calls
+            if call.failure is None
         )
         # A review plan this replay applied may leave a recorded review unread. That is the
         # route under test, not a divergence; every other unread response still is one.

@@ -327,8 +327,10 @@ after upload references expire or are deleted. See
 
 Trace `input_tokens` includes cache reads and writes, with `cached_input_tokens` and
 `cache_write_input_tokens` recording those subsets where reported. A missing counter is `null`,
-not a measured zero. Older Anthropic traces omitted cache-write tokens from the input total;
-do not compare their totals directly with new runs.
+not a measured zero, and one named in `incomplete_usage` leaves out an attempt that did not
+report it. A call that failed is recorded too, with the kind of error in `failure`. Older
+Anthropic traces omitted cache-write tokens from the input total; do not compare their totals
+directly with new runs.
 
 ## The domain prompt
 

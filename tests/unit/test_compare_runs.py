@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from typing import Any
 
 import pytest
 from typer.testing import CliRunner
@@ -231,3 +232,49 @@ def test_costs_require_complete_accounting_on_both_sides(tmp_path, knowledge):
     assert incomplete["reported_cost_usd"]["pairs"] == 0
     assert incomplete["tokens"]["pairs"] == 0
     assert incomplete["duration_ms"]["pairs"] == 1
+
+
+_CALL = {"attempts": 1, "input_tokens": 10, "output_tokens": 5, "reported_cost_usd": 0.5}
+#: The same call as recorded since trace schema 8, which also records one that failed.
+_ANSWERED: dict[str, Any] = {**_CALL, "failure": None, "incomplete_usage": []}
+_FAILED = {**_ANSWERED, "failure": "ProviderUnavailableError"}
+_SILENT = dict.fromkeys(("input_tokens", "output_tokens", "reported_cost_usd"))
+
+
+@pytest.mark.parametrize(
+    ("second", "stopped", "requests", "tokens", "cost"),
+    [
+        ({**_ANSWERED, "attempts": 2}, None, 3, 30, 1.0),
+        ({**_ANSWERED, "attempts": 2, "incomplete_usage": ["output_tokens"]}, None, 3, None, 1.0),
+        (
+            {**_ANSWERED, "attempts": 2, "incomplete_usage": ["cached_input_tokens"]},
+            None,
+            3,
+            30,
+            1.0,
+        ),
+        (_FAILED, "provider_failed", 2, 30, 1.0),
+        ({**_FAILED, **_SILENT}, "provider_failed", 2, None, None),
+        # Before schema 8: a call that failed is missing, and one attempt may hide another.
+        (_CALL, "provider_failed", None, None, None),
+        (_CALL, "unusable_response", 2, 30, 1.0),
+        ({**_CALL, "attempts": 2}, None, 3, None, None),
+    ],
+)
+def test_a_number_that_leaves_out_a_call_or_an_attempt_is_not_a_total(
+    tmp_path, knowledge, second, stopped, requests, tokens, cost
+):
+    _record(tmp_path, "sample", "acer")
+    path = tmp_path / "sample.full.json"
+    payload = json.loads(path.read_text())
+    first = _ANSWERED if "failure" in second else _CALL
+    payload["result"]["trace"].update(
+        events=[{"provider_calls": [first]}, {"provider_calls": [second]}],
+        investigations=[{"round_index": 1, "stop_reason": stopped}],
+    )
+    path.write_text(json.dumps(payload))
+    labels = {"sample": ReferenceLabel("acer")}
+    report = compare_runs.compare(path, path, labels, knowledge)["cost"]
+    totals = [report[metric]["trial"] for metric in ("requests", "tokens", "reported_cost_usd")]
+    assert totals == [requests, tokens, cost]
+    assert report["duration_ms"]["trial"] == 42.5

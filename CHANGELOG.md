@@ -32,7 +32,8 @@ get entries.
 
 - **`dendro compare-runs`.** Compare two saved graph runs against the same labels offline.
   See which cases gained or lost a correct genus, which gained or lost a wrong one, and
-  how costs changed. The report lists exclusions and cases paired by ID alone.
+  how costs changed. The report lists exclusions and cases paired by ID alone. A cost counts
+  only where every call and attempt of both runs reported it.
 
 - **`dendro loss-audit`.** Counts, over stored runs and without labels or model calls, where a
   hypothesis or a piece of evidence was lost: unread photographs, readings a correction
@@ -181,6 +182,10 @@ get entries.
 
 - `coverage-audit` and `loss-audit` continue past a stored run with a damaged row and report
   it as unavailable or skipped. One such file used to end the whole audit.
+
+- The trace also records model calls that failed, with the kind of error, and names the token
+  and cost counters that an attempt left out. A run that went on without an answer used to
+  look cheaper than it was. Traces move to schema 8; older ones still load.
 
 - When two trees look alike, the next-photo request now says which feature to show.
   For example, with pine and larch still in contention, it asks for the needle attachment.

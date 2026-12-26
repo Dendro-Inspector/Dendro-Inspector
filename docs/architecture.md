@@ -571,8 +571,16 @@ no candidates has no provisional verdict, and its absence there is not a change.
 
 If one concurrent reviewer fails, the executor cancels unfinished siblings and awaits their
 termination before propagating the original exception. It records every member in declaration
-order, retaining completed calls and projection metadata. Cancelled members carry a failed
-event with `detail="cancelled"`; no partial reviews are merged into a scientific verdict.
+order, retaining the calls each one made and its projection metadata. Cancelled members carry
+a failed event with `detail="cancelled"`; no partial reviews are merged into a scientific
+verdict.
+
+Since trace schema 8 a provider call is recorded however it ended. `failure` holds the class
+of the error that ended it and leaves its text out, which can quote the provider.
+`incomplete_usage` names the counters that at least one attempt of the call did not report:
+such a number is the sum of the other attempts, so the call used that much or more. In an
+older trace a call that raised an error is missing, and the counters of a call with several
+attempts may be too low.
 
 ### Evidence revisions
 
