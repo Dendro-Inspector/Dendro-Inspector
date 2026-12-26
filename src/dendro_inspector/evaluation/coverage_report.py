@@ -20,8 +20,6 @@ from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any
 
-from pydantic import ValidationError
-
 from dendro_inspector.config import AppConfig
 from dendro_inspector.evaluation.label_scoring import (
     Grade,
@@ -218,12 +216,8 @@ async def build_reports(
                 packet = packet_from_trace(record.trace)
                 proposals = _proposals(record)
                 mismatches = replay_fidelity(record)
-        except (ReplayUnavailableError, ValidationError) as exc:
-            audit_reason = (
-                str(exc)
-                if isinstance(exc, ReplayUnavailableError)
-                else "evidence: invalid packet, proposal or investigation record"
-            )
+        except ReplayUnavailableError as exc:
+            audit_reason = str(exc)
             audit = CoverageAudit(observations=())
             mismatches = ()
         else:

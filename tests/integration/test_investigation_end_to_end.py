@@ -1899,3 +1899,32 @@ class TestReplay:
         assert broken.replayed_grade is None
         assert good.audit.observations
         assert good.audit_unavailable_reason is None
+
+    @pytest.mark.parametrize("damage", ["photograph", "statement"])
+    def test_a_case_that_cannot_be_rebuilt_costs_only_its_replay(
+        self, vouched, tmp_path, config, repo_root, knowledge, damage
+    ):
+        trace = self._record(vouched).trace
+        for name in ("good", "broken"):
+            if name == "broken" and damage == "photograph":
+                trace["evidence_observations"][0]["image_id"] = "not an id"
+            elif name == "broken":
+                trace["evidence_history"][0]["attestations"][0]["part_image_ids"] = []
+            (tmp_path / f"{name}.json").write_text(
+                json.dumps({"case_id": name, "result": {"trace": trace}})
+            )
+        broken, good = asyncio.run(
+            build_reports(
+                [tmp_path],
+                knowledge,
+                config=config,
+                root=repo_root,
+                with_replay=True,
+                reviews="recorded",
+                settings="recorded",
+            )
+        )
+        assert (broken.replay_unavailable_reason or "").startswith("evidence: invalid ")
+        assert broken.audit_unavailable_reason is None
+        assert broken.audit.observations
+        assert good.replayed

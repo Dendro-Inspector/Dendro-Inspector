@@ -43,6 +43,7 @@ from dendro_inspector.knowledge.differential import build_board
 from dendro_inspector.knowledge.evidence_hierarchy import positive_observations_for
 from dendro_inspector.knowledge.loader import KnowledgeBase
 from dendro_inspector.knowledge.taxon_cards import completed_combinations, match_card
+from dendro_inspector.observability.events import RerankRecord
 from dendro_inspector.observability.evidence_history import EvidenceRevision
 from dendro_inspector.schemas.candidates import CandidateSet
 from dendro_inspector.schemas.evidence import EvidencePacket, is_positive_reading
@@ -115,12 +116,13 @@ def _review_rankings(trace: Mapping[str, Any]) -> dict[str, tuple[str, ...]]:
         for row in trace.get("decision_derivations") or ()
         if row.get("rerank_source") in ("internal", "arbiter")
     } - {None}
-    return {
-        row["subject_id"]: tuple(row["ranking"])
+    taken = (
+        RerankRecord.model_validate(row)
         for review_round in trace.get("review_rounds") or ()
         for row in review_round.get("reranks") or ()
         if row.get("finding_ref") in decisive
-    }
+    )
+    return {rerank.subject_id: rerank.ranking for rerank in taken}
 
 
 def _readings_behind(

@@ -395,6 +395,13 @@ def test_a_run_that_never_decided_is_not_counted_as_unnamed(audit, tmp_path, kno
     assert [Path(name).name for name in skipped] == ["broken.json", "notes.json"]
 
 
+def _ranked(ranking):
+    """The reviews of a run whose decisive one holds this for its ranking."""
+    reviewed = _reviewed(("fagus",))
+    reviewed["review_rounds"][0]["reranks"][0]["ranking"] = ranking
+    return reviewed
+
+
 @pytest.mark.parametrize(
     "damage",
     [
@@ -402,8 +409,10 @@ def test_a_run_that_never_decided_is_not_counted_as_unnamed(audit, tmp_path, kno
         {"evidence_history": [], "candidate_validations": [{"proposed_taxa": ["fagus"]}]},
         {"review_rounds": ["gone"]},
         {"decision_derivations": ["gone"]},
+        _ranked([["fagus"]]),
+        _ranked("fagus"),
     ],
-    ids=["reading", "proposal", "review", "derivation"],
+    ids=["reading", "proposal", "review", "derivation", "ranked_name", "ranking"],
 )
 def test_a_damaged_record_is_named_and_the_others_are_counted(audit, tmp_path, knowledge, damage):
     audit(_revision(1, _packet(SMOOTH)))

@@ -239,8 +239,13 @@ def reading_trace() -> Iterator[None]:
     """
     try:
         yield
-    except (ReplayUnavailableError, ValidationError):
+    except ReplayUnavailableError:
         raise
+    except ValidationError as exc:
+        first = exc.errors()[0]
+        field = ".".join(str(part) for part in first["loc"])
+        reason = f"{field}: {first['msg']}" if field else first["msg"]
+        raise ReplayUnavailableError(f"evidence: invalid {exc.title} ({reason})") from exc
     except (AttributeError, LookupError, TypeError, ValueError) as exc:
         msg = f"trace: damaged or unknown shape ({type(exc).__name__}: {exc})"
         raise ReplayUnavailableError(msg) from exc
