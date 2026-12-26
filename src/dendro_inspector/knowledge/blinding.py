@@ -33,14 +33,15 @@ def taxon_names(knowledge: KnowledgeBase, others: Iterable[str] = ()) -> frozens
     (``tree_of_heaven``, ``nut_pine``) name nothing on their own.
     """
     cards = knowledge.taxa(knowledge.available_taxon_ids())
-    ordinary = f"tree {' '.join(card_value_vocabulary(cards))}"
+    features = _phrase(" ".join(card_value_vocabulary(cards)))
+    ordinary = {word for form in _number_forms(f"tree {features}") for word in form.split()}
     ids = {*knowledge.available_taxon_ids(), *others}
     names = {*ids, *knowledge.declared_names()}
     words = [re.split(r"[_-]", taxon_id) for taxon_id in ids]
     names.update(
         word
         for word in {end for parts in words for end in (parts[0], parts[-1])}
-        if not names_a_taxon(ordinary, frozenset({word}))
+        if ordinary.isdisjoint(_number_forms(word))
     )
     for card in cards:
         names.update((*re.split(r"[()]", card.display_name), *card.aliases))
@@ -69,6 +70,16 @@ def names_to_withhold(
     return taxon_names(knowledge, used)
 
 
+def _number_forms(phrase: str) -> set[str]:
+    """Keep the original as well as possible singulars. Either side can be plural."""
+    return {
+        phrase,
+        re.sub(r"s\b", "", phrase),
+        re.sub(r"es\b", "", phrase),
+        re.sub(r"ies\b", "y", phrase),
+    }
+
+
 def names_a_taxon(text: str, names: frozenset[str]) -> bool:
     """Whether ``text`` contains one of ``names``, singular or plural.
 
@@ -77,13 +88,11 @@ def names_a_taxon(text: str, names: frozenset[str]) -> bool:
     """
     if not text.isascii():
         return True
-    words = _phrase(text).split()
-    forms = (
-        words,
-        [w.removesuffix("s") for w in words],
-        [w.removesuffix("es") for w in words],
-        [re.sub(r"ies$", "y", w) for w in words],
+    hints = [f" {form} " for form in _number_forms(_phrase(text))]
+    return any(
+        f" {form} " in hint
+        for name in names
+        for form in _number_forms(name)
+        if len(form) > 2
+        for hint in hints
     )
-    # A card may declare a group ("stone fruit trees"), and one of the group says as much.
-    names |= {name.removesuffix("s") for name in names}
-    return any(f" {name} " in f" {' '.join(form)} " for form in forms for name in names)

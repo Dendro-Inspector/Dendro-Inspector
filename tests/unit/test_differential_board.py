@@ -267,3 +267,27 @@ class TestNamesThatWouldGiveTheAnswerAway:
     )
     def test_plain_places_are_not(self, knowledge, text):
         assert not names_a_taxon(text, taxon_names(knowledge))
+
+
+@pytest.mark.parametrize(
+    ("taxon", "hint"),
+    [
+        ("serviceberries", "below the serviceberry"),
+        ("witchbushes", "on the witchbush"),
+        ("elms", "above an elm"),
+        ("japanese_zelkovas", "the zelkova on the left"),
+        ("snow-berries", "a snow berry bush"),
+        ("serviceberry", "leaf.serviceberries_like"),
+    ],
+)
+def test_probe_recognises_both_numbers_of_a_planned_name(knowledge, taxon, hint):
+    names = taxon_names(knowledge, (taxon,))
+    assert names_a_taxon(hint, names)
+    assert not names_a_taxon("near the elmwood serviceberrywood sign", names)
+
+
+def test_plural_names_do_not_hide_ordinary_feature_paths(knowledge):
+    names = taxon_names(knowledge, ("nut_pines", "tree_of_heaven", "needle_junipers"))
+    assert not names_a_taxon("nut.shell_surface", names)
+    assert not names_a_taxon("needles.count", names)
+    assert not names_a_taxon("top of the tree", names)
