@@ -468,7 +468,8 @@ def draft_card_command(
 @app.command(name="coverage-audit")
 def coverage_audit_command(
     paths: Annotated[
-        list[Path], typer.Argument(help="Stored case records (*.full.json) or directories.")
+        list[Path],
+        typer.Argument(exists=True, help="Stored case records (*.full.json) or directories."),
     ],
     replay_records: Annotated[
         bool,
@@ -564,6 +565,10 @@ def coverage_audit_command(
         raise typer.BadParameter("must be 'configured' or 'recorded'", param_hint="--settings")
 
     config = load_config()
+    # As in `eval`: without this a warning about an unreadable record would not name its file.
+    configure_logging(
+        config.observability.log_level, json_output=config.observability.emit_json_logs
+    )
     # The policy options this command was given. They override the configured settings
     # here, and each record's recorded settings when the replay runs under those.
     overrides: dict[str, object] = {}
@@ -598,6 +603,38 @@ def coverage_audit_command(
     if json_output is not None:
         json_output.write_text(coverage_report.render_json(reports), encoding="utf-8")
     typer.echo(coverage_report.render_text(reports))
+
+
+@app.command(name="compare-runs")
+def compare_runs_command(
+    baseline: Annotated[Path, typer.Argument(exists=True, help="Baseline record or directory.")],
+    trial: Annotated[Path, typer.Argument(exists=True, help="Trial record or directory.")],
+    labels: Annotated[
+        Path, typer.Option("--labels", help="Reference labels as for coverage-audit.")
+    ],
+    json_output: Annotated[
+        Path | None, typer.Option("--json-out", help="Write all paired outcomes and exclusions.")
+    ] = None,
+) -> None:
+    """Compare stored answers and costs on matching labelled cases, offline."""
+    from dendro_inspector.evaluation import compare_runs, label_scoring
+
+    try:
+        report = compare_runs.compare(
+            baseline,
+            trial,
+            label_scoring.load_labels(labels),
+            KnowledgeBase(load_config().knowledge),
+        )
+    except (OSError, ValueError) as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    if json_output is not None:
+        json_output.write_text(
+            json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+        )
+    typer.echo(compare_runs.render_text(report))
+    if not report["pairs"]:
+        raise typer.Exit(code=1)
 
 
 @app.command(name="loss-audit")

@@ -152,8 +152,29 @@ def test_what_a_correction_did_not_bring_back_is_lost(audit):
 
 def test_a_reading_two_looks_dispute_is_withdrawn_and_not_lost(audit):
     disputed = _packet({**SMOOTH, "visibility": "obscured", "reliability": "low"}, LEAF)
+    asked = {
+        "check_id": "c1-1",
+        "subject_id": "tree",
+        "feature": "bark.texture",
+        "image_id": "p1",
+    }
+    dispute = {
+        "effect": "contested",
+        "rechecked_id": "obs-1",
+        "earlier_value": "smooth_grey",
+        "still_objects": True,
+    }
+    look = {
+        "round_index": 1,
+        "applied": True,
+        "evidence_revision": 1,
+        "accepted": [{**asked, "rechecks": "obs-1"}],
+        "ledger": [{**asked, **dispute}],
+    }
     report = audit(
-        _revision(1, _packet(SMOOTH, LEAF)), _revision(2, disputed, origin="investigation")
+        _revision(1, _packet(SMOOTH, LEAF)),
+        _revision(2, disputed, origin="investigation"),
+        investigations=[look],
     )
     assert report.readings_lost_in_correction == ()
 
@@ -372,6 +393,35 @@ def test_a_run_that_never_decided_is_not_counted_as_unnamed(audit, tmp_path, kno
     assert (summary["records"], summary["records_without_a_name"]) == (1, 1)
     assert summary["records_without_a_decision"] == 1
     assert [Path(name).name for name in skipped] == ["broken.json", "notes.json"]
+
+
+def _ranked(ranking):
+    """The reviews of a run whose decisive one holds this for its ranking."""
+    reviewed = _reviewed(("fagus",))
+    reviewed["review_rounds"][0]["reranks"][0]["ranking"] = ranking
+    return reviewed
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [
+        {"evidence_history": [], "evidence_observations": ["gone"]},
+        {"evidence_history": [], "candidate_validations": [{"proposed_taxa": ["fagus"]}]},
+        {"review_rounds": ["gone"]},
+        {"decision_derivations": ["gone"]},
+        _ranked([["fagus"]]),
+        _ranked("fagus"),
+    ],
+    ids=["reading", "proposal", "review", "derivation", "ranked_name", "ranking"],
+)
+def test_a_damaged_record_is_named_and_the_others_are_counted(audit, tmp_path, knowledge, damage):
+    audit(_revision(1, _packet(SMOOTH)))
+    record = json.loads((tmp_path / "stored.json").read_text(encoding="utf-8"))
+    record["result"]["trace"].update(damage)
+    (tmp_path / "broken.json").write_text(json.dumps(record), encoding="utf-8")
+    reports, skipped = audit_paths([tmp_path], knowledge)
+    assert summarise(reports)["records"] == 1
+    assert [Path(name).name for name in skipped] == ["broken.json"]
 
 
 def test_the_command_prints_the_counts_and_writes_the_records(

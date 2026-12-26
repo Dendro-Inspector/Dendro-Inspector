@@ -3,7 +3,7 @@
 - **Status:** Draft
 - **Owner:** Dendro Inspector maintainers
 - **Date:** 2026-12-24
-- **Last-verified:** 2026-12-24
+- **Last-verified:** 2026-12-26
 
 Why the graph gained an optional second look at the photographs, what is built, what is not
 known, and the comparison that decides whether it is ever switched on. How it works is in
@@ -48,11 +48,12 @@ Read with care:
   one trunk at two heights, and a misreading.
 - **Two rows come from an earlier version of the audit and were not counted again**, because the
   runs are not in the repository. It listed at most ten unread features for a subject, so 449 and
-  the 41 are lower bounds; the 123 and 45 records are right, as features on a visible organ were
-  listed first. It judged a name by the card of that name alone, so 48 and 51 miss names
-  broader than the card that led to them, a maple answered as `acer` for instance, and names
-  given on a combination. They can also include a name that a second card behind it shows on
-  another photograph.
+  41 are lower bounds under the old rules. The counts of 123 and 45 records also used the old
+  test for visibility. The current audit excludes organs mentioned only by the uploader or
+  reported out of view. The earlier audit judged a name by the card of that name alone, so
+  48 and 51 miss names broader than the card that led to them, such as a maple answered as
+  `acer`, and names given on a combination. They can also include a name that a second card
+  behind it shows on another photograph.
 
 Two more figures from the same records. 36 subject verdicts were held back because no
 distinguishing feature had been read. Reviewers asked for a new photograph about 370 times and

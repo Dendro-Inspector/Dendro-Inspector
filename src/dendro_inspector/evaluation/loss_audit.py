@@ -36,12 +36,14 @@ from dendro_inspector.evaluation.trace_replay import (
     load_record,
     packet_from_trace,
     proposals_from_trace,
+    reading_trace,
 )
 from dendro_inspector.knowledge.candidate_validation import validate_candidate_set
 from dendro_inspector.knowledge.differential import build_board
 from dendro_inspector.knowledge.evidence_hierarchy import positive_observations_for
 from dendro_inspector.knowledge.loader import KnowledgeBase
 from dendro_inspector.knowledge.taxon_cards import completed_combinations, match_card
+from dendro_inspector.observability.events import RerankRecord
 from dendro_inspector.observability.evidence_history import EvidenceRevision
 from dendro_inspector.schemas.candidates import CandidateSet
 from dendro_inspector.schemas.evidence import EvidencePacket, is_positive_reading
@@ -114,12 +116,13 @@ def _review_rankings(trace: Mapping[str, Any]) -> dict[str, tuple[str, ...]]:
         for row in trace.get("decision_derivations") or ()
         if row.get("rerank_source") in ("internal", "arbiter")
     } - {None}
-    return {
-        row["subject_id"]: tuple(row["ranking"])
+    taken = (
+        RerankRecord.model_validate(row)
         for review_round in trace.get("review_rounds") or ()
         for row in review_round.get("reranks") or ()
         if row.get("finding_ref") in decisive
-    }
+    )
+    return {rerank.subject_id: rerank.ranking for rerank in taken}
 
 
 def _readings_behind(
@@ -163,9 +166,14 @@ def _readings_behind(
 
 
 def audit_record(record: StoredRecord, knowledge: KnowledgeBase) -> LossReport:
-    history = evidence_history_from_trace(record.trace)
-    packet = packet_from_trace(record.trace)
-    proposed = tuple(CandidateSet.model_validate(row) for row in proposals_from_trace(record.trace))
+    with reading_trace():
+        history = evidence_history_from_trace(record.trace)
+        packet = packet_from_trace(record.trace)
+        proposed = tuple(
+            CandidateSet.model_validate(row) for row in proposals_from_trace(record.trace)
+        )
+        rankings = _review_rankings(record.trace)
+        investigations = investigations_from_trace(record.trace)
     coverage = next((row.photo_coverage for row in history if row.photo_coverage), None)
     submitted = tuple(photo.image_id for photo in coverage.photos) if coverage else None
     board = build_board(
@@ -183,7 +191,6 @@ def audit_record(record: StoredRecord, knowledge: KnowledgeBase) -> LossReport:
     }
     image_of = {row.observation_id: row.image_id for row in packet.observations}
     several = len(submitted if submitted is not None else set(image_of.values()) - {None}) > 1
-    rankings = _review_rankings(record.trace)
     from_one = []
     for subject, taxon in taxon_of.items():
         standing = {v.taxon: v.status for v in board.hypotheses if v.subject_id == subject}
@@ -215,9 +222,7 @@ def audit_record(record: StoredRecord, knowledge: KnowledgeBase) -> LossReport:
         named_from_one_photograph=tuple(from_one),
         conflicting_readings=tuple(f"{c.subject_id}:{c.feature}" for c in board.conflicts),
         looks=tuple(
-            entry.effect.value
-            for investigation in investigations_from_trace(record.trace)
-            for entry in investigation.ledger
+            entry.effect.value for investigation in investigations for entry in investigation.ledger
         ),
     )
 

@@ -428,6 +428,20 @@ class ImageOutcome(Contract):
     reason: ImageOutcomeReason
 
 
+#: These failed readings alone give no indication that the organ is in view.
+#: An unresolved leaf shape, by contrast, can still point to a photograph of a leaf.
+OUT_OF_VIEW_VALUES: frozenset[str] = frozenset(
+    {
+        "absent",
+        "not_in_frame",
+        "not_seen",
+        "not_visible",
+        "not_visible_on_subject",
+        "none_seen",
+        "none_visible",
+    }
+)
+
 #: Values that report a failure to read a feature rather than a reading of it. An extractor
 #: that fills `bark.texture` with `not_resolvable` is saying "I looked and could not tell",
 #: which is silence on that feature — never a positive observation that disagrees with a
@@ -435,14 +449,13 @@ class ImageOutcome(Contract):
 #: promoted into evidence of absence.
 UNREADABLE_VALUES: frozenset[str] = frozenset(
     {
+        *OUT_OF_VIEW_VALUES,
         "not_resolvable",
         "unresolvable",
         "not_assessable",
-        "not_visible",
         "indeterminate",
         "unknown",
         "obscured",
-        "absent",
         "not_determinable",
         "undeterminable",
         "not_countable",
@@ -453,11 +466,6 @@ UNREADABLE_VALUES: frozenset[str] = frozenset(
         "unresolved",
         "not_resolved",
         "unreadable",
-        "not_seen",
-        "not_in_frame",
-        "not_visible_on_subject",
-        "none_seen",
-        "none_visible",
     }
 )
 

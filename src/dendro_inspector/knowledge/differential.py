@@ -28,7 +28,13 @@ from dendro_inspector.knowledge.evidence_hierarchy import (
 from dendro_inspector.knowledge.loader import KnowledgeBase
 from dendro_inspector.knowledge.taxon_cards import match_card
 from dendro_inspector.schemas.candidates import CandidateSet
-from dendro_inspector.schemas.evidence import EvidencePacket, Observation, is_positive_reading
+from dendro_inspector.schemas.evidence import (
+    OUT_OF_VIEW_VALUES,
+    EvidencePacket,
+    Observation,
+    ObservationSource,
+    is_positive_reading,
+)
 from dendro_inspector.schemas.investigation import (
     DifferentialBoard,
     HypothesisStatus,
@@ -147,7 +153,11 @@ def _open_questions(
     }
     organ_photos: dict[str, dict[str, None]] = {}
     for observation in contextual_observations_for(evidence, subject_id):
-        if observation.image_id is not None:
+        if (
+            observation.source is ObservationSource.IMAGE
+            and observation.image_id is not None
+            and observation.value not in OUT_OF_VIEW_VALUES
+        ):
             organ_photos.setdefault(family_of(observation.feature), {})[observation.image_id] = None
 
     questions = [
@@ -177,12 +187,15 @@ def _pivotal(
 ) -> tuple[PivotalReading, ...]:
     """The readings that distinguish or contradict a hypothesis, and what stands behind each.
 
-    `photographs_agreeing` is counted over distinct photographs. Two observations of one
-    photograph describe the same pixels, so they are not two witnesses.
+    `photographs_agreeing` counts distinct photographs with a trusted reading. Context
+    can raise an objection without furnishing another witness.
     """
+    witnesses: dict[tuple[str, str], set[str]] = {}
+    for reading in positive_observations_for(evidence, subject_id):
+        if reading.image_id is not None and is_positive_reading(reading.value):
+            witnesses.setdefault((reading.feature, reading.value), set()).add(reading.image_id)
     readings = []
-    observations = evidence.observations_for(subject_id)
-    for observation in observations:
+    for observation in evidence.observations_for(subject_id):
         distinguishes = tuple(
             view.taxon
             for view in views
@@ -205,13 +218,7 @@ def _pivotal(
                 distinguishes=distinguishes,
                 contradicts=contradicts,
                 photographs_agreeing=len(
-                    {
-                        other.image_id
-                        for other in observations
-                        if other.feature == observation.feature
-                        and other.value == observation.value
-                        and other.image_id is not None
-                    }
+                    witnesses.get((observation.feature, observation.value), ())
                 ),
             )
         )

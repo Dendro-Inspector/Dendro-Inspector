@@ -327,8 +327,10 @@ after upload references expire or are deleted. See
 
 Trace `input_tokens` includes cache reads and writes, with `cached_input_tokens` and
 `cache_write_input_tokens` recording those subsets where reported. A missing counter is `null`,
-not a measured zero. Older Anthropic traces omitted cache-write tokens from the input total;
-do not compare their totals directly with new runs.
+not a measured zero, and one named in `incomplete_usage` leaves out an attempt that did not
+report it. A call that failed is recorded too, with the kind of error in `failure`. Older
+Anthropic traces omitted cache-write tokens from the input total; do not compare their totals
+directly with new runs.
 
 ## The domain prompt
 
@@ -413,6 +415,7 @@ Changes are decided by measurement, at levels that answer different questions:
 | Conformance suite, `dendro eval --suite public` | Hand-built cases replayed from recorded provider responses | Does the machinery follow its contracts, and does any claim outrun its evidence tier? | CI, on every pull request and every push to `main` |
 | Offline replay, `dendro coverage-audit --replay` | Traces of earlier live runs | What would another policy have answered on the same evidence, with no model call? | Locally, on your own traces |
 | Loss audit, `dendro loss-audit` | The same traces, without labels | Where did a hypothesis or a piece of evidence drop out? | Locally, on your own traces |
+| [Paired comparison](docs/evaluation.md#compare-two-stored-graph-runs), `dendro compare-runs` | Two saved graph runs and shared labels | Which cases gained or lost a correct name, and how did errors and costs change? | Locally, offline |
 | Labelled live runs, `dendro coverage-audit --labels` | Real photographs with a reference genus | How often is the name right, wrong, broader than the label, or missing? | Locally; the maintainers' photographs are not redistributable |
 
 The first is a conformance and regression suite, not an accuracy benchmark: its cases are

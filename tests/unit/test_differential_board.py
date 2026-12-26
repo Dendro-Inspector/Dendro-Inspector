@@ -136,6 +136,42 @@ class TestQuestions:
         assert "leaf.shape" not in {q.feature for q in closed.questions}
         assert "leaf.shape" in {q.feature for q in still_open.questions}
 
+    @pytest.mark.parametrize(
+        "update",
+        [
+            {"source": ObservationSource.USER},
+            {"source": ObservationSource.METADATA},
+            {"source": ObservationSource.EXTERNAL_CONTEXT},
+            {"visibility": Visibility.NOT_VISIBLE},
+            {"value": "absent"},
+            {"value": "not_in_frame"},
+            {"value": "not_seen"},
+            {"value": "not_visible"},
+            {"value": "none_seen"},
+            {"value": "none_visible"},
+            {"value": "not_visible_on_subject"},
+        ],
+    )
+    def test_a_photo_reference_alone_cannot_put_an_organ_in_view(self, knowledge, update):
+        observations = (SMOOTH, LEAF.model_copy(update=update))
+        admitted = (_ranked("tree", "fagus", "carpinus"),)
+        every = _board(knowledge, observations, admitted=admitted, question_limit=None).questions
+        first = _board(knowledge, observations, admitted=admitted, question_limit=1).questions
+        assert first == every[:1]
+        assert first[0].organ_seen_on == ("p1",)
+        assert next(q for q in every if q.feature == "leaf.shape").organ_seen_on == ()
+
+    def test_a_visible_organ_can_have_an_unresolved_feature_or_owner(self, knowledge):
+        unread = _seen("obs-3", "leaf.shape", "not_resolvable", "p2")
+        uncertain = _seen("obs-4", "leaf.shape", "oval_entire_wavy_margin", "p3").model_copy(
+            update={"attachment": AttachmentStatus.UNKNOWN}
+        )
+        board = _board(
+            knowledge, (SMOOTH, unread, uncertain), admitted=(_ranked("tree", "fagus", "carpinus"),)
+        )
+        assert board.questions[0].feature == "leaf.shape"
+        assert board.questions[0].organ_seen_on == ("p2", "p3")
+
     def test_they_are_bounded(self, knowledge):
         everything = _ranked("tree", *knowledge.available_taxon_ids())
         board = _board(knowledge, (SMOOTH,), admitted=(everything,))
@@ -161,11 +197,37 @@ class TestWhatTheStandingRestsOn:
         assert {row.photographs_agreeing for row in once.pivotal} == {1}
         assert {row.photographs_agreeing for row in twice.pivotal} == {2}
 
+    @pytest.mark.parametrize(
+        "update",
+        [
+            {"source": ObservationSource.USER},
+            {"visibility": Visibility.NOT_VISIBLE},
+            {"visibility": Visibility.OBSCURED},
+            {"attachment": AttachmentStatus.UNKNOWN},
+            {"attachment": AttachmentStatus.CONFIRMED_DETACHED},
+        ],
+    )
+    def test_a_second_photo_needs_its_own_trusted_reading_to_agree(self, knowledge, update):
+        leaf = _seen("obs-3", "leaf.shape", "oval_entire_wavy_margin", "p1")
+        other = leaf.model_copy(update={"observation_id": "obs-4", "image_id": "p2", **update})
+        board = _board(knowledge, (leaf, other), admitted=(_ranked("tree", "fagus"),))
+        row = next(row for row in board.pivotal if row.observation_id == "obs-3")
+        assert row.photographs_agreeing == 1
+
     def test_a_contradiction_is_named_with_the_hypothesis_it_speaks_against(self, knowledge):
         serrate = _seen("obs-3", "leaf.shape", "oval_serrate_strong_veins", "p2")
         board = _board(knowledge, (SMOOTH, serrate), admitted=(_ranked("tree", "fagus"),))
         (row,) = [row for row in board.pivotal if row.observation_id == "obs-3"]
         assert "fagus" in row.contradicts
+        assert row.photographs_agreeing == 1
+
+    def test_a_disputed_reading_can_still_object_without_providing_support(self, knowledge):
+        serrate = _seen("obs-3", "leaf.shape", "oval_serrate_strong_veins", "p2")
+        disputed = serrate.model_copy(update={"visibility": Visibility.OBSCURED})
+        board = _board(knowledge, (SMOOTH, disputed), admitted=(_ranked("tree", "fagus"),))
+        row = next(row for row in board.pivotal if row.observation_id == "obs-3")
+        assert "fagus" in row.contradicts
+        assert row.photographs_agreeing == 0
 
 
 class TestConflicts:
