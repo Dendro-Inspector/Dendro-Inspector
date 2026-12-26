@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import json
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import asdict, dataclass
 from itertools import pairwise
 from pathlib import Path
@@ -41,6 +41,7 @@ from dendro_inspector.knowledge.candidate_validation import validate_candidate_s
 from dendro_inspector.knowledge.differential import build_board
 from dendro_inspector.knowledge.evidence_hierarchy import positive_observations_for
 from dendro_inspector.knowledge.loader import KnowledgeBase
+from dendro_inspector.knowledge.taxon_cards import completed_combinations, match_card
 from dendro_inspector.observability.evidence_history import EvidenceRevision
 from dendro_inspector.schemas.candidates import CandidateSet
 from dendro_inspector.schemas.evidence import EvidencePacket, is_positive_reading
@@ -106,6 +107,61 @@ def _lost_in_corrections(
     return tuple(readings), tuple(photographs)
 
 
+def _review_rankings(trace: Mapping[str, Any]) -> dict[str, tuple[str, ...]]:
+    """By subject, the ranking of the review a verdict was taken from, where one was."""
+    decisive = {
+        (row.get("rerank_finding") or {}).get("finding_ref")
+        for row in trace.get("decision_derivations") or ()
+        if row.get("rerank_source") in ("internal", "arbiter")
+    } - {None}
+    return {
+        row["subject_id"]: tuple(row["ranking"])
+        for review_round in trace.get("review_rounds") or ()
+        for row in review_round.get("reranks") or ()
+        if row.get("finding_ref") in decisive
+    }
+
+
+def _readings_behind(
+    name: str | None,
+    subject_id: str,
+    standing: Mapping[str, HypothesisStatus],
+    packet: EvidencePacket,
+    knowledge: KnowledgeBase,
+) -> set[str]:
+    """The distinguishing readings of the cards that carried one subject's name.
+
+    A verdict is often broader than the card that led to it, so a card stands behind every name
+    it declares: its own, its genus and its family. The admitted ones count together, for what
+    tells a species tells its genus. With none of them, the run went by the name's own card,
+    which a review can bring in without an old trace saying so, or by a proposal that today's
+    cards refuse. Any other card is left out: the generator did not propose it.
+    """
+    telling: dict[str, tuple[str, ...]] = {}
+    for taxon in standing:
+        card = knowledge.try_taxon(taxon)
+        if card is None:
+            continue
+        identities = (card.native_identity, *card.broader_identities)
+        if all(identity.taxon_id != name for identity in identities):
+            continue
+        # Readings a card calls shared one by one can still name it together. They count beside
+        # one that tells the card alone: a verdict that did not cite that one went by them.
+        together = completed_combinations(card, packet, subject_id)
+        readings = (
+            *match_card(card, packet, subject_id).strong_hits,
+            *(reading for hit in together for reading in hit.evidence_ids),
+        )
+        if readings:
+            telling[taxon] = readings
+    behind = (
+        [taxon for taxon in telling if standing[taxon] is HypothesisStatus.ADMITTED]
+        or [taxon for taxon in telling if taxon == name]
+        or [taxon for taxon in telling if standing[taxon] is HypothesisStatus.NOT_ADMITTED]
+    )
+    return {reading for taxon in behind for reading in telling[taxon]}
+
+
 def audit_record(record: StoredRecord, knowledge: KnowledgeBase) -> LossReport:
     history = evidence_history_from_trace(record.trace)
     packet = packet_from_trace(record.trace)
@@ -118,6 +174,7 @@ def audit_record(record: StoredRecord, knowledge: KnowledgeBase) -> LossReport:
         image_ids=submitted or (),
         proposed=proposed,
         admitted=tuple(validate_candidate_set(row, packet, knowledge) for row in proposed),
+        question_limit=None,
     )
     taxon_of = {
         str(row["subject_id"]): row.get("selected_taxon")
@@ -126,11 +183,16 @@ def audit_record(record: StoredRecord, knowledge: KnowledgeBase) -> LossReport:
     }
     image_of = {row.observation_id: row.image_id for row in packet.observations}
     several = len(submitted if submitted is not None else set(image_of.values()) - {None}) > 1
+    rankings = _review_rankings(record.trace)
     from_one = []
-    for view in board.hypotheses:
-        images = {image_of.get(item) for item in view.distinguishing_evidence_ids}
-        if several and taxon_of.get(view.subject_id) == view.taxon and len(images) == 1:
-            from_one.append(view.subject_id)
+    for subject, taxon in taxon_of.items():
+        standing = {v.taxon: v.status for v in board.hypotheses if v.subject_id == subject}
+        if subject in rankings:
+            # The verdict was taken from this ranking, so no other card carried the name.
+            standing = dict.fromkeys(rankings[subject], HypothesisStatus.ADMITTED)
+        behind = _readings_behind(taxon, subject, standing, packet, knowledge)
+        if several and len({image_of.get(reading) for reading in behind} - {None}) == 1:
+            from_one.append(subject)
 
     def hypotheses(status: HypothesisStatus) -> tuple[str, ...]:
         return tuple(f"{v.subject_id}:{v.taxon}" for v in board.hypotheses if v.status is status)
@@ -218,7 +280,10 @@ def summarise(reports: Iterable[LossReport]) -> dict[str, Any]:
             }
             for name in _LOSSES
         },
-        "open_features_without_a_name": dict(features.most_common()),
+        # The text report prints the first twelve, so ties must not change with the hash seed.
+        "open_features_without_a_name": dict(
+            sorted(features.items(), key=lambda item: (-item[1], item[0]))
+        ),
         "looks": dict(Counter(effect for row in rows for effect in row.looks).most_common()),
     }
 

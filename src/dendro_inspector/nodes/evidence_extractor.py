@@ -132,7 +132,7 @@ async def run(state: GraphState, ctx: NodeContext) -> GraphState:
             retry_index=state.retries,
             photo_coverage=photo_coverage(state.case.image_ids, ()),
         )
-        return state.evolve(evidence=packet, proposed_target_subject_id=None)
+        return state.evolve(evidence=packet, attestations=(), proposed_target_subject_id=None)
 
     context_parts = [
         case_context(state.case),
@@ -210,4 +210,8 @@ async def run(state: GraphState, ctx: NodeContext) -> GraphState:
         attestations=attestations,
         photo_coverage=coverage,
     )
-    return state.evolve(evidence=packet, proposed_target_subject_id=proposed_target)
+    return state.evolve(
+        evidence=packet,
+        attestations=attestations,
+        proposed_target_subject_id=proposed_target,
+    )

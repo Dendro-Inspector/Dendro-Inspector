@@ -429,7 +429,7 @@ question. It is `off` by default.
 | Mode | What happens |
 | --- | --- |
 | `off` | Neither node runs. Every prompt and call is as released. |
-| `shadow` | One round is run and recorded in the trace's `investigations`. Evidence, reviews and answer are as released, also when one of its calls fails. Costs up to two model calls. Not run under a spend limit, where those calls could displace a later stage. |
+| `shadow` | One round is run and recorded in the trace's `investigations`. Evidence, reviews and answer are as released, also when one of its calls fails. Costs up to two model calls. Not run under a spend limit or a deadline, where those calls could displace a later stage or take the time the answer needs. |
 | `enabled` | What the looks found is merged into the evidence, and quality, candidates and reviews are derived from it. A correction retry looks again instead of extracting everything anew. |
 
 `DENDRO_INVESTIGATION_ROUNDS` (default 2, at most 3) bounds the rounds and
@@ -445,23 +445,26 @@ question. It is `off` by default.
 2. The **investigator** sees that board and the photographs, and decides. It may take up an
    open question, ask something the board does not list, test the leader's own evidence,
    raise an alternative, or stop. There is no order or quota to satisfy.
-3. Code refuses a check that names an unknown subject or photograph, repeats a question, asks
-   again what was already read without saying it is a second look, or names a taxon.
-4. The **probe** makes the looks. It is not told the hypotheses, the earlier readings, the
-   caption or the user's words. It gets the photograph, a close-up cut from the original file
-   when a region was given, another photograph of the same subject to compare, and every value
-   the project knows for the feature.
+3. Code refuses a check that names an unknown subject or photograph, repeats a question that
+   was answered, asks again what was already read without saying it is a second look, or names
+   a taxon.
+4. The **probe** gets the photograph, a close-up when available and the full vocabulary
+   for the feature. It sees no earlier readings, hypotheses, caption or user text.
+   Code checks feature paths, regions and subject descriptions for singular and plural
+   names from the cards and all investigation rounds. For a comparison view, a photograph
+   of loose parts the uploader attributed to a tree needs independent visible evidence of
+   that tree. Without a suitable reference, the probe gets only the view under review.
 5. Code merges the results (`knowledge/evidence_ledger.py`) and records one entry per look.
 
 | What the look found | What happens to the evidence |
 | --- | --- |
 | A feature nobody had read there | One new observation, under the same trust rules as any other |
 | The same value again | Nothing. One photograph agreeing with itself is not a second witness |
-| A declared narrower value | Added beside the general one |
+| A declared narrower value | Code keeps the detail only if it stays within the original trust level and agrees with every other reading of that feature in the photograph, including those of the same round and of loose parts covered by the same statement; otherwise nothing |
 | A different value | Both stay in the packet and neither supports anything; the answer says so |
-| The part is not attached, or it is another tree | The reading no longer supports anything |
-| Either of these two, of a reading that ruled a tree out | That tree stays ruled out |
-| It cannot tell, or cannot tell whose it is | Nothing |
+| The part is not attached, or it is another tree | The reading no longer supports anything, or counts on the uploader's word if they vouched for the part |
+| Either of these two, of a reading that ruled a tree out | That tree stays ruled out, whatever else is disputed |
+| It cannot tell, or cannot tell whose it is | Nothing, unless the uploader has said whose part it is |
 
 **What stays the same.** The board, the plan and a raised alternative are not evidence. A
 name still needs a trusted, distinguishing reading on its card; confidence caps, reviewer
@@ -469,8 +472,13 @@ findings, escalation and abstention apply unchanged, because new evidence re-ent
 at the quality gate. A look can lower trust in an earlier reading and never raise it. It takes
 away support, not an objection: the caller that chooses the looks knows the hypotheses, and
 must not be able to clear one by having the evidence against it read again. What
-the uploader vouched for is not taken away by a close view that cannot show the tree; their
-word covers the parts in that photograph and not a trunk behind them.
+the uploader vouched for is not taken away by a close view that cannot show the tree. Their
+word covers the parts in that photograph and not a trunk behind them, whether or not the
+extraction could read them: what a look makes out there counts for the tree they named, with
+the same cap. The tree and its loose part are one witness, so two looks that disagree about
+it support nothing, whichever of the two was asked about. A part that a look sees on the tree
+itself counts as it would without their word. Where somebody else's part is in the photograph
+too, their word does not say whose part a look saw that could not tell.
 
 **What it can change for the worse.** Every look is another chance of a misreading, and a
 misread distinguishing feature can earn a wrong name that the released graph would have

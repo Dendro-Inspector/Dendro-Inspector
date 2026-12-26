@@ -11,7 +11,7 @@ known, and the comparison that decides whether it is ever switched on. How it wo
 
 | Claim | Status |
 | --- | --- |
-| Where recorded runs lost evidence and hypotheses | `VERIFIED` by `dendro loss-audit` on 130 recorded inspections |
+| Where recorded runs lost evidence and hypotheses | `VERIFIED` by `dendro loss-audit` on 130 recorded inspections, two rows by an earlier version of it |
 | The investigation works as described, and is absent when off | `VERIFIED` by local tests with scripted models and synthetic scenes |
 | It cannot clear a tree the evidence had ruled out | `VERIFIED` on synthetic scenes built from the cards, below |
 | It improves answers | `UNKNOWN`: no model has run it |
@@ -46,6 +46,13 @@ Read with care:
   in 41 of the 45 unnamed records, so the number partly describes a few cards.
 - **Conflicts have three causes** that a count cannot separate: two trees under one subject,
   one trunk at two heights, and a misreading.
+- **Two rows come from an earlier version of the audit and were not counted again**, because the
+  runs are not in the repository. It listed at most ten unread features for a subject, so 449 and
+  the 41 are lower bounds; the 123 and 45 records are right, as features on a visible organ were
+  listed first. It judged a name by the card of that name alone, so 48 and 51 miss names
+  broader than the card that led to them, a maple answered as `acer` for instance, and names
+  given on a combination. They can also include a name that a second card behind it shows on
+  another photograph.
 
 Two more figures from the same records. 36 subject verdicts were held back because no
 distinguishing feature had been read. Reviewers asked for a new photograph about 370 times and
@@ -124,8 +131,8 @@ approval.
 
 1. **Offline**, done: `loss-audit` on recorded runs; tests with scripted models. Shows that the
    mechanism does what it says, and nothing about photographs.
-2. **Shadow** on 20 to 30 development inspections, with no spend limit set, as a round is not
-   run under one. Up to two more calls each, answer unchanged.
+2. **Shadow** on 20 to 30 development inspections, with no spend limit and no deadline set, as a
+   round is not run under either. Up to two more calls each, answer unchanged.
    Read the ledger, not the labels: the share of looks that read something, that confirm, that
    contradict, that see another subject, and the investigator's reasons for stopping. Have a
    person check 50 looks against the photographs without seeing the earlier readings. **Stop

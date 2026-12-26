@@ -7,7 +7,10 @@ no reading is removed. (A feature listed as absent leaves that list once it has 
 
 The rules are asymmetric on purpose, because the second look is at the same photograph:
 
-* agreement adds nothing. One photograph read twice is one piece of evidence;
+* agreement adds nothing. One photograph read twice is one piece of evidence. A declared
+  narrower value is added beside the general one only while it counts for no more than that
+  one does, because a doubt about the first look is not settled by the second, and only where
+  it contradicts no other reading of that photograph;
 * disagreement disarms both readings. They stay in the packet as ``obscured``, which the
   trust boundary already treats as "seen, and unable to support a taxon", so neither can
   name one. A contradiction stays visible as a contradiction;
@@ -15,18 +18,24 @@ The rules are asymmetric on purpose, because the second look is at the same phot
   out still rules it out after a look disputed it or placed it on another tree. Whoever asks
   for the look knows the hypotheses, and must not be able to clear one by having the evidence
   against it read again;
+* only a reading can be read again. Where the photograph gave none there is nothing to repeat,
+  dispute or take away, and a look is a first look even if the check names that attempt;
 * ownership can only be lowered. A second look that does not see the leaf attached is a
   reason to doubt it; one that does is the same kind of claim as the first. Where the
   uploader has said whose part a photograph shows, no look takes that away: they were there,
-  and a close view of a leaf in a hand cannot show the tree it came from. It covers parts
-  only, and nothing new is added that the look placed on another tree.
+  and a close view of a leaf in a hand cannot show the tree it came from. Their word also
+  covers what a look is the first to make out there. It covers parts only, and nothing new
+  is added that the look placed on another tree;
+* the tree and its loose part are one witness in a photograph, whichever is asked about. What
+  one look read of the part, a look under its other name repeats or disputes. What a look sees
+  on the tree itself needs nobody's word.
 
 Pure functions over contracts. No taxon, card or model is consulted.
 """
 
 from __future__ import annotations
 
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from types import MappingProxyType
 
@@ -73,6 +82,13 @@ _OWNERSHIP: tuple[AttachmentStatus, ...] = (
 )
 
 
+def _was_read(observation: Observation) -> bool:
+    """Whether the photograph gave a reading. A word of the model's own may say it did not."""
+    return observation.visibility is not Visibility.NOT_VISIBLE and is_positive_reading(
+        observation.value
+    )
+
+
 def _rejection(
     check: EvidenceCheck,
     evidence: EvidencePacket,
@@ -89,18 +105,16 @@ def _rejection(
     if names_a_taxon(check.feature, names):
         return "names_a_taxon"
     there = {
-        observation.observation_id
+        observation.observation_id: observation
         for observation in evidence.observations_for(check.subject_id)
         if observation.feature == check.feature and observation.image_id == check.image_id
     }
     if check.rechecks is not None and check.rechecks not in there:
         return "recheck_mismatch"
-    if question_key(check) in asked:
+    if _question(question_key(check), evidence) in asked:
         return "already_asked"
-    if check.rechecks is None and any(
-        observation.observation_id in there and is_positive_reading(observation.value)
-        for observation in evidence.observations
-    ):
+    readings = {row for row, observation in there.items() if _was_read(observation)}
+    if readings and check.rechecks not in readings:
         return "already_read"
     return None
 
@@ -108,6 +122,16 @@ def _rejection(
 def question_key(check: EvidenceCheck) -> QuestionKey:
     """What makes two checks the same question, whatever they are called."""
     return (check.subject_id, check.image_id, check.feature, check.rechecks)
+
+
+def _question(key: QuestionKey, evidence: EvidencePacket) -> QuestionKey:
+    """The question in ``key``. Naming a failed reading asks the same as naming none."""
+    subject_id, image_id, feature, rechecks = key
+    read = any(
+        observation.observation_id == rechecks and _was_read(observation)
+        for observation in evidence.observations
+    )
+    return (subject_id, image_id, feature, rechecks if read else None)
 
 
 def admit_checks(
@@ -127,7 +151,7 @@ def admit_checks(
     """
     accepted: list[EvidenceCheck] = []
     rejected: list[RejectedCheck] = []
-    known = set(asked)
+    known = {_question(key, evidence) for key in asked}
     for check in checks:
         reason = _rejection(check, evidence, image_ids, known, names)
         if reason is None and len(accepted) >= limit:
@@ -135,7 +159,7 @@ def admit_checks(
         if reason is not None:
             rejected.append(RejectedCheck(check_id=check.check_id, reason=reason))
             continue
-        known.add(question_key(check))
+        known.add(_question(question_key(check), evidence))
         accepted.append(check)
     return tuple(accepted), tuple(rejected)
 
@@ -148,16 +172,12 @@ class LedgerOutcome:
     """Trusted readings this round lowered, as they were: see ``GraphState.objections``."""
 
 
-def _observation(
-    check: EvidenceCheck, result: CheckResult, observation_id: str, *, vouched: bool
-) -> Observation:
+def _observation(check: EvidenceCheck, result: CheckResult, observation_id: str) -> Observation:
     """Bind a reading to the check that asked for it.
 
     Subject, photograph and feature come from the check, never from the reply, so a look
     cannot file what it saw under another tree. A part whose attachment, or a cut whose
     surface, was not stated is recorded as unknown, which the trust boundary discounts.
-    ``vouched``: the uploader said this photograph shows parts of this subject. A clear
-    reading is then credited as theirs, at the capped trust that carries, and never more.
     """
     attachment = (
         result.attachment or AttachmentStatus.UNKNOWN
@@ -167,13 +187,6 @@ def _observation(
     if attachment is AttachmentStatus.USER_ATTESTED:
         # Only the uploader's own statement sets this; a model saying it proves nothing.
         attachment = AttachmentStatus.UNKNOWN
-    elif (
-        vouched
-        and attachment not in (None, AttachmentStatus.UNKNOWN)
-        and result.reliability is not Reliability.LOW
-        and result.visibility in (Visibility.CLEAR, Visibility.PARTIAL)
-    ):
-        attachment = AttachmentStatus.USER_ATTESTED
     return Observation(
         observation_id=observation_id,
         feature=check.feature,
@@ -194,6 +207,113 @@ def _observation(
     )
 
 
+def _creditable(reading: Observation) -> bool:
+    """Whether the uploader's word can carry this reading of a part.
+
+    It says whose the part is. It repairs no doubt about what was read, and places nothing
+    the look could not place.
+    """
+    return (
+        reading.attachment not in (None, AttachmentStatus.UNKNOWN)
+        and reading.reliability is not Reliability.LOW
+        and reading.visibility in (Visibility.CLEAR, Visibility.PARTIAL)
+    )
+
+
+def _credited(reading: Observation, tree: str) -> Observation:
+    """The reading as the tree's by the uploader's word: at capped trust, and never more."""
+    if not _creditable(reading):
+        return reading
+    return reading.model_copy(
+        update={"subject_id": tree, "attachment": AttachmentStatus.USER_ATTESTED}
+    )
+
+
+def _on_their_word(
+    tree: str,
+    fresh: Observation,
+    result: CheckResult,
+    named: Observation | None,
+    readings: Iterable[Observation],
+    vouched: Mapping[tuple[str, str], str],
+    vocabulary: ValueVocabulary,
+    *,
+    recorded: Collection[str],
+    foreign: bool,
+) -> tuple[Observation, CheckResult, Observation | None]:
+    """A look at a part the uploader said is ``tree``'s: the reading, the reply, what it repeats.
+
+    The tree and its loose parts are one witness in a photograph. So the look is a second one at
+    the reading the tree was credited with, whether or not it says so, and at one nobody could
+    vouch for where it says something else. Otherwise it is the first to make the part out, and
+    the tree is credited with it unless a reading of its own was on record before this round.
+
+    Whose the part is they have said, so a look that cannot tell counts too, if it saw enough to
+    be credited. Not about a reading that never rested on their word, and not where the
+    photograph also shows a part that is not theirs (``foreign``: a look found one): they did
+    not say which of them the look has seen.
+    """
+    if result.subject_match is SubjectMatch.OTHER:
+        return fresh, result, named
+    parts = [
+        other
+        for other in readings
+        if other.image_id == fresh.image_id
+        and requires_attachment(other.feature)
+        and _was_read(other)
+    ]
+    theirs = [o for o in parts if vouched.get((o.subject_id, fresh.image_id or "")) == tree]
+    here = [other for other in theirs if other.feature == fresh.feature]
+    earlier = named
+    if named is None or named.subject_id != tree:
+        attested = (o for o in here if o.attachment is AttachmentStatus.USER_ATTESTED)
+        earlier = next(attested, named)
+    if result.subject_match is SubjectMatch.UNCLEAR:
+        on_its_own = (
+            earlier is not None
+            and earlier.subject_id == tree
+            and earlier.attachment is not AttachmentStatus.USER_ATTESTED
+        )
+        if on_its_own or foreign or len(theirs) < len(parts) or not _creditable(fresh):
+            return fresh, result, earlier
+        result = result.model_copy(update={"subject_match": SubjectMatch.SAME})
+    if earlier is None and result.outcome is CheckOutcome.READ:
+        own = [o for o in here if o.subject_id == tree and o.observation_id in recorded]
+        disputed = (
+            other
+            for other in here
+            if other not in own
+            and not vocabulary.compatible(other.feature, fresh.value, other.value)
+        )
+        earlier = next(disputed, None)
+        if earlier is None and not own:
+            fresh = _credited(fresh, tree)
+    return fresh, result, earlier
+
+
+def photographs_with_foreign_parts(
+    checks: Iterable[EvidenceCheck],
+    results: Mapping[str, CheckResult],
+    vouched: Mapping[tuple[str, str], str],
+) -> frozenset[str]:
+    """Where a look found a part that the uploader's word is not about.
+
+    It was asked about as theirs and is something else's, or it is somebody else's and was read.
+    """
+    return frozenset(
+        check.image_id
+        for check in checks
+        if requires_attachment(check.feature)
+        and (result := results.get(check.check_id)) is not None
+        and (
+            result.subject_match is SubjectMatch.OTHER
+            if (check.subject_id, check.image_id) in vouched
+            else result.subject_match is SubjectMatch.SAME
+            and _as_read(result, None).outcome is CheckOutcome.READ
+        )
+    )
+
+
 def _disarmed(observation: Observation) -> Observation:
     return observation.model_copy(
         update={"visibility": Visibility.OBSCURED, "reliability": Reliability.LOW}
@@ -202,6 +322,17 @@ def _disarmed(observation: Observation) -> Observation:
 
 def _weaker(first: AttachmentStatus, second: AttachmentStatus) -> AttachmentStatus:
     return max(first, second, key=_OWNERSHIP.index)
+
+
+def _lowered(owned: AttachmentStatus, seen: AttachmentStatus, *, vouched: bool) -> AttachmentStatus:
+    """A part's ownership after a look that saw it as ``seen``.
+
+    What the uploader vouched for falls to their word and no lower: a look can doubt that the
+    part was seen on the tree, and not that they know where it came from.
+    """
+    if vouched:
+        seen = min(seen, AttachmentStatus.USER_ATTESTED, key=_OWNERSHIP.index)
+    return _weaker(owned, seen)
 
 
 def _narrower(vocabulary: ValueVocabulary, feature: str, value: str, than: str) -> bool:
@@ -214,48 +345,107 @@ def _recheck(
     result: CheckResult,
     vocabulary: ValueVocabulary,
     elsewhere: Collection[str],
+    *,
+    vouched: bool,
 ) -> tuple[LedgerEffect, Observation, Observation | None]:
     """The effect of a second look, the earlier reading after it, and any new observation.
 
     ``elsewhere`` holds the other values read of this feature on this photograph. Bark is
     recorded once per height, so a second look that returns one of those landed on another
-    part of the trunk: it neither confirms this reading nor disputes it.
+    part of the trunk: it neither confirms this reading nor disputes it. ``vouched``: the
+    uploader's word covers the earlier reading too, however it came to count.
     """
     attested = earlier.attachment is AttachmentStatus.USER_ATTESTED
     if attested and result.subject_match is not SubjectMatch.SAME:
         return LedgerEffect.SUBJECT_UNCLEAR, earlier, None
     if result.subject_match is SubjectMatch.OTHER:
         # Somebody else's part. Said of the reading itself and not of the subject: the packet
-        # keeps it, and it stops counting for this tree.
+        # keeps it, and it stops counting for this tree, or counts on the uploader's word.
         if earlier.attachment is not None:
             return (
                 LedgerEffect.OWNERSHIP_LOWERED,
                 earlier.model_copy(
-                    update={"attachment": _weaker(earlier.attachment, AttachmentStatus.UNKNOWN)}
+                    update={
+                        "attachment": _lowered(
+                            earlier.attachment, AttachmentStatus.UNKNOWN, vouched=vouched
+                        )
+                    }
                 ),
                 None,
             )
         return LedgerEffect.OWNERSHIP_LOWERED, _disarmed(earlier), None
     if result.subject_match is SubjectMatch.UNCLEAR:
         return LedgerEffect.SUBJECT_UNCLEAR, earlier, None
-    if result.outcome is not CheckOutcome.READ or not is_positive_reading(fresh.value):
+    if result.outcome is not CheckOutcome.READ:
         # Not being able to repeat a reading is silence about it, not a denial.
         return LedgerEffect.NOT_RESOLVED, earlier, None
     if not vocabulary.compatible(earlier.feature, fresh.value, earlier.value):
         if any(vocabulary.compatible(earlier.feature, fresh.value, other) for other in elsewhere):
             return LedgerEffect.NOT_RESOLVED, earlier, None
         return LedgerEffect.CONTESTED, _disarmed(earlier), _disarmed(fresh)
-    if earlier.attachment is not None and fresh.attachment is not None and not attested:
-        lowered = _weaker(earlier.attachment, fresh.attachment)
-        if lowered is not earlier.attachment:
+    if attested:
+        # A closer reading of a part counts on the word the first one counts on. Credited
+        # before the two are compared, or a disputed reading would be let back in by it.
+        fresh = _credited(fresh, earlier.subject_id)
+    if earlier.attachment is not None and fresh.attachment is not None:
+        lowered = _lowered(earlier.attachment, fresh.attachment, vouched=vouched)
+        if lowered is not earlier.attachment and not attested:
             return (
                 LedgerEffect.OWNERSHIP_LOWERED,
                 earlier.model_copy(update={"attachment": lowered}),
                 None,
             )
-    if _narrower(vocabulary, earlier.feature, fresh.value, earlier.value):
+        weaker = _weaker(earlier.attachment, fresh.attachment)
+        fresh = fresh.model_copy(update={"attachment": weaker})
+    # Trusted above the general reading, a narrower one would raise it under another name.
+    if (
+        _narrower(vocabulary, earlier.feature, fresh.value, earlier.value)
+        and observation_trust(fresh) <= observation_trust(earlier)
+        and (not attested or _creditable(fresh))
+    ):
         return LedgerEffect.REFINED, earlier, fresh
     return LedgerEffect.CONFIRMED, earlier, None
+
+
+def _contradicted(
+    closer: Observation,
+    readings: Iterable[Observation],
+    vouched: Mapping[tuple[str, str], str],
+    vocabulary: ValueVocabulary,
+) -> bool:
+    """Whether anything read in that photograph speaks against a ``closer`` value.
+
+    Added all the same, the value would answer that objection. A tree and the loose parts
+    vouched for as its own are one witness, so a reading of either can object.
+    """
+
+    def whose(reading: Observation) -> str:
+        if not requires_attachment(reading.feature):
+            return reading.subject_id
+        return vouched.get((reading.subject_id, reading.image_id or ""), reading.subject_id)
+
+    return any(
+        other.feature == closer.feature
+        and other.image_id == closer.image_id
+        and whose(other) == whose(closer)
+        and _was_read(other)
+        and not vocabulary.compatible(closer.feature, closer.value, other.value)
+        for other in readings
+    )
+
+
+def _as_read(result: CheckResult, listed: Collection[str] | None) -> CheckResult:
+    """The reply without a value that is no reading: "nothing seen", or a word not ``listed``.
+
+    Whose part it is was still seen, so the rest of the reply is read on.
+    """
+    if result.value is None or (
+        result.visibility is not Visibility.NOT_VISIBLE
+        and is_positive_reading(result.value)
+        and (listed is None or result.value in listed)
+    ):
+        return result
+    return result.model_copy(update={"outcome": CheckOutcome.NOT_RESOLVABLE})
 
 
 def merge_results(
@@ -266,6 +456,8 @@ def merge_results(
     vocabulary: ValueVocabulary,
     round_index: int,
     closed: Mapping[str, Collection[str]] = MappingProxyType({}),
+    vouched: Mapping[tuple[str, str], str] = MappingProxyType({}),
+    foreign_parts: Collection[str] = (),
 ) -> LedgerOutcome:
     """Account for every accepted check and return the packet it leaves.
 
@@ -276,70 +468,107 @@ def merge_results(
     is not on the list is not a reading of such a feature: kept, a near-synonym would
     contradict every card that states the feature in the listed word. Elsewhere a word of
     the model's own is an honest reading, as it is for the extractor.
+
+    ``vouched`` holds whose the parts in a photograph are by the uploader's word: from the
+    subject asked about and the photograph to their tree. A new reading they cover is filed
+    under that tree, and its entry keeps the subject that was asked about. ``foreign_parts``
+    names the photographs in which an earlier look found a part of something else: see
+    :func:`photographs_with_foreign_parts`.
     """
-    observations = {
-        observation.observation_id: observation for observation in evidence.observations
+    readings = {observation.observation_id: observation for observation in evidence.observations}
+    recorded = frozenset(readings)
+    # Observations and inferences are cited by the same kind of id.
+    taken = {*recorded, *(inference.inference_id for inference in evidence.inferences)}
+    replies = {
+        check.check_id: _as_read(results[check.check_id], closed.get(check.feature))
+        for check in checks
+        if check.check_id in results
     }
-    vouched = {
-        (observation.subject_id, observation.image_id)
-        for observation in evidence.observations
-        if observation.attachment is AttachmentStatus.USER_ATTESTED
+    foreign = {*foreign_parts, *photographs_with_foreign_parts(checks, results, vouched)}
+    # What a look sees on the tree itself needs nobody's word, and leaves it nothing to add.
+    on_the_tree = {
+        (check.subject_id, check.image_id, check.feature)
+        for check in checks
+        if (reply := replies.get(check.check_id)) is not None
+        and reply.outcome is CheckOutcome.READ
+        and reply.visibility is not Visibility.OBSCURED
+        and reply.subject_match is SubjectMatch.SAME
+        and reply.attachment is AttachmentStatus.CONFIRMED_ATTACHED
     }
-    added: list[Observation] = []
-    objections: list[Observation] = []
+    # Held back until it is known what else the round read there, whichever look came first.
+    closer: dict[str, Observation] = {}
+    # What the looks read of the parts they were asked about, also where it added no reading.
+    seen: list[Observation] = []
+    objections: dict[str, Observation] = {}
     entries: list[LedgerEntry] = []
     for index, check in enumerate(checks, start=1):
-        earlier = observations.get(check.rechecks) if check.rechecks is not None else None
-        result = results.get(check.check_id)
+        named = readings.get(check.rechecks) if check.rechecks is not None else None
+        # A failed reading is nothing to read again: a look that names one is a first look.
+        earlier = named if named is not None and _was_read(named) else None
+        result = replies.get(check.check_id)
         new: Observation | None = None
         if result is None:
             effect = LedgerEffect.NOT_RETURNED
         else:
-            if result.value is not None and result.value not in closed.get(
-                check.feature, (result.value,)
-            ):
-                # Whose part it is was still seen, so the reply is read on without its value.
-                result = result.model_copy(update={"outcome": CheckOutcome.NOT_RESOLVABLE})
+            fresh = _observation(check, result, _free_id(round_index, index, taken))
             # The uploader vouches for the parts in a photograph, never for a trunk behind them.
-            attested = (
-                requires_attachment(check.feature) and (check.subject_id, check.image_id) in vouched
+            tree = (
+                vouched.get((check.subject_id, check.image_id))
+                if requires_attachment(check.feature)
+                else None
             )
-            fresh = _observation(
-                check, result, _free_id(round_index, index, observations), vouched=attested
-            )
+            if tree is not None and (tree, check.image_id, check.feature) not in on_the_tree:
+                fresh, result, earlier = _on_their_word(
+                    tree,
+                    fresh,
+                    result,
+                    earlier,
+                    readings.values(),
+                    vouched,
+                    vocabulary,
+                    recorded=recorded,
+                    foreign=check.image_id in foreign,
+                )
+            if result.outcome is CheckOutcome.READ and result.subject_match is SubjectMatch.SAME:
+                seen.append(fresh)
             if earlier is not None:
-                effect, observations[earlier.observation_id], new = _recheck(
+                effect, readings[earlier.observation_id], new = _recheck(
                     earlier,
                     fresh,
                     result,
                     vocabulary,
                     elsewhere=tuple(
                         other.value
-                        for other in observations.values()
-                        if other.observation_id != earlier.observation_id
+                        for other in readings.values()
+                        if other.observation_id in recorded
+                        and other.observation_id != earlier.observation_id
                         and other.subject_id == earlier.subject_id
                         and other.feature == earlier.feature
                         and other.image_id == earlier.image_id
-                        and is_positive_reading(other.value)
+                        and _was_read(other)
                     ),
+                    vouched=tree == earlier.subject_id and _creditable(earlier),
                 )
             elif result.subject_match is SubjectMatch.OTHER:
                 effect = LedgerEffect.OTHER_SUBJECT
-            elif result.subject_match is SubjectMatch.UNCLEAR and not attested:
+            elif result.subject_match is SubjectMatch.UNCLEAR:
                 effect = LedgerEffect.SUBJECT_UNCLEAR
-            elif result.outcome is not CheckOutcome.READ or not is_positive_reading(fresh.value):
+            elif result.outcome is not CheckOutcome.READ:
                 effect = LedgerEffect.NOT_RESOLVED
             else:
                 effect, new = LedgerEffect.ADDED, fresh
         if new is not None:
-            added.append(new)
+            (closer if effect is LedgerEffect.REFINED else readings)[new.observation_id] = new
+        # A reading this round added has ruled nothing out yet.
         objects = (
             earlier is not None
-            and observations[earlier.observation_id] is not earlier
+            and earlier.observation_id in recorded
+            and readings[earlier.observation_id] is not earlier
             and observation_trust(earlier) is not EvidenceTrust.CONTEXT_ONLY
         )
         if earlier is not None and objects:
-            objections.append(earlier)
+            objections.setdefault(earlier.observation_id, earlier)
+        compared = earlier if earlier is not None else named
         entries.append(
             LedgerEntry(
                 check_id=check.check_id,
@@ -348,15 +577,26 @@ def merge_results(
                 image_id=check.image_id,
                 effect=effect,
                 observation_id=new.observation_id if new is not None else None,
-                rechecked_id=earlier.observation_id if earlier is not None else None,
-                earlier_value=earlier.value if earlier is not None else None,
+                rechecked_id=compared.observation_id if compared is not None else None,
+                earlier_value=compared.value if compared is not None else None,
                 value=result.value if result is not None else None,
                 still_objects=objects,
             )
         )
 
+    read_there = (*readings.values(), *seen)
+    entries = [
+        entry.model_copy(update={"effect": LedgerEffect.CONFIRMED, "observation_id": None})
+        if entry.observation_id in closer
+        and _contradicted(closer[entry.observation_id], read_there, vouched, vocabulary)
+        else entry
+        for entry in entries
+    ]
+    everything = readings | closer
+    added = [everything[e.observation_id] for e in entries if e.observation_id is not None]
+
     payload = evidence.model_dump(mode="python")
-    payload["observations"] = (*observations.values(), *added)
+    payload["observations"] = (*(readings[o.observation_id] for o in evidence.observations), *added)
     read_now = {observation.feature for observation in added}
     payload["absent_features"] = tuple(
         feature for feature in evidence.absent_features if feature not in read_now
@@ -364,7 +604,7 @@ def merge_results(
     return LedgerOutcome(
         evidence=EvidencePacket.model_validate(payload),
         entries=tuple(entries),
-        objections=tuple(objections),
+        objections=tuple(objections.values()),
     )
 
 

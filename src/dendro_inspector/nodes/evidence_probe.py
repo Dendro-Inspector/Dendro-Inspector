@@ -24,18 +24,29 @@ from dataclasses import replace
 from dendro_inspector.config import InvestigationMode, Role
 from dendro_inspector.graph.executor import NodeContext
 from dendro_inspector.graph.state import GraphState
-from dendro_inspector.knowledge.blinding import names_a_taxon, taxon_names
-from dendro_inspector.knowledge.evidence_ledger import merge_results
+from dendro_inspector.knowledge.blinding import names_a_taxon, names_to_withhold
+from dendro_inspector.knowledge.evidence_hierarchy import project_observation
+from dendro_inspector.knowledge.evidence_ledger import (
+    merge_results,
+    photographs_with_foreign_parts,
+)
 from dendro_inspector.knowledge.taxon_cards import card_value_vocabulary
 from dendro_inspector.nodes._support import case_image_inputs, locale_of
+from dendro_inspector.nodes.field_attestation import attested_parts
 from dendro_inspector.nodes.investigator import call_failed
 from dendro_inspector.providers.base import (
     ImageInput,
     ProviderError,
     request_structured,
 )
-from dendro_inspector.schemas.evidence import EvidencePacket
+from dendro_inspector.schemas.evidence import (
+    AttachmentStatus,
+    AttestationOutcome,
+    EvidencePacket,
+    is_positive_reading,
+)
 from dendro_inspector.schemas.investigation import (
+    CheckResult,
     EvidenceCheck,
     FocusBox,
     InvestigationRecord,
@@ -73,20 +84,48 @@ def close_up_box(focus: FocusBox) -> tuple[int, int, int, int]:
 
 
 def _reference_photo(
-    evidence: EvidencePacket, check: EvidenceCheck, image_ids: frozenset[str]
+    evidence: EvidencePacket,
+    check: EvidenceCheck,
+    image_ids: frozenset[str],
+    attestations: tuple[AttestationOutcome, ...] = (),
 ) -> str | None:
-    """Another photograph of the check's subject, so "is it the same tree?" can be seen.
+    """Choose another view of the same subject, preferring the most readings.
 
-    The one with the most readings of the subject. Asked of every check and not only of a
-    photograph nobody tied to the subject: photographs of a neighbour filed under the main
-    tree are tied to it already, and are what the question is there to catch.
+    A statement ties loose parts to a tree without showing the tree. Only independent
+    readings of the tree itself can qualify or rank that photograph as a reference.
     """
     subject = next(s for s in evidence.subjects if s.subject_id == check.subject_id)
-    read = Counter(o.image_id for o in evidence.observations_for(check.subject_id) if o.image_id)
+    readings = evidence.observations_for(check.subject_id)
+    parts = {
+        image_id
+        for statement in attestations
+        if statement.target_subject_id == check.subject_id
+        for image_id in statement.part_image_ids
+    }
+    parts.update(
+        o.image_id
+        for o in readings
+        if o.image_id and o.attachment is AttachmentStatus.USER_ATTESTED
+    )
+    read = Counter(
+        o.image_id
+        for o in readings
+        if o.image_id
+        and (
+            o.image_id not in parts
+            or (
+                o.attachment is not AttachmentStatus.USER_ATTESTED
+                and project_observation(o).supports_identification
+                and is_positive_reading(o.value)
+            )
+        )
+    )
     others = [
         image_id
         for image_id in dict.fromkeys((*subject.image_ids, *read))
-        if image_id != check.image_id and image_id in image_ids
+        if image_id != check.image_id
+        and image_id in image_ids
+        and (image_id not in parts or image_id in read)
     ]
     return max(others, key=lambda image_id: read[image_id], default=None)
 
@@ -96,6 +135,7 @@ def _probe_input(
     evidence: EvidencePacket,
     images: tuple[ImageInput, ...],
     names: frozenset[str],
+    attestations: tuple[AttestationOutcome, ...],
 ) -> tuple[tuple[ImageInput, ...], str, tuple[str, ...]]:
     """The photographs in sending order, the questions, and which checks got a close-up."""
     by_id = {image.image_id: image for image in images}
@@ -120,7 +160,7 @@ def _probe_input(
         if description and names_a_taxon(description, names):
             description = None
         photograph = show(check.image_id)
-        reference = _reference_photo(evidence, check, frozenset(by_id))
+        reference = _reference_photo(evidence, check, frozenset(by_id), attestations)
         question: dict[str, object] = {
             "check_id": check.check_id,
             "photograph": photograph,
@@ -169,6 +209,10 @@ def _vocabulary_context(ctx: NodeContext, checks: tuple[EvidenceCheck, ...]) -> 
     )
 
 
+def _by_check(report: ProbeReport) -> dict[str, CheckResult]:
+    return {result.check_id: result for result in report.results}
+
+
 def _reopened(evidence: EvidencePacket) -> dict[str, object]:
     """The changes that put new evidence in and drop what was derived from the old."""
     return {
@@ -188,9 +232,9 @@ async def run(state: GraphState, ctx: NodeContext) -> GraphState:
         msg = "evidence probe reached without checks to make"
         raise RuntimeError(msg)
 
-    names = taxon_names(ctx.knowledge, (view.taxon for view in record.board.hypotheses))
+    names = names_to_withhold(ctx.knowledge, state.investigations)
     images, questions, close_ups = _probe_input(
-        record.accepted, evidence, case_image_inputs(state, ctx), names
+        record.accepted, evidence, case_image_inputs(state, ctx), names, state.attestations
     )
 
     def finish(record: InvestigationRecord, **changes: object) -> GraphState:
@@ -217,13 +261,23 @@ async def run(state: GraphState, ctx: NodeContext) -> GraphState:
         stop = call_failed(error, ctx, node=NODE, case_id=state.case.case_id)
         return finish(record.model_copy(update={"stop_reason": stop}))
 
+    vouched = attested_parts(state.attestations, evidence)
     outcome = merge_results(
         evidence,
         record.accepted,
-        {result.check_id: result for result in report.results},
+        _by_check(report),
         vocabulary=ctx.knowledge.vocabulary(),
         round_index=record.round_index,
         closed=_closed_values(ctx),
+        vouched=vouched,
+        foreign_parts={
+            image_id
+            for past in state.investigations
+            if past.report is not None
+            for image_id in photographs_with_foreign_parts(
+                past.accepted, _by_check(past.report), vouched
+            )
+        },
     )
     record = record.model_copy(
         update={"report": report, "ledger": outcome.entries, "close_ups": close_ups}

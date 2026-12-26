@@ -275,11 +275,12 @@ CheckRejection = Literal[
     "context_only_feature",
     # The feature path itself names a taxon, so the question would give its answer away.
     "names_a_taxon",
-    # The feature was already read there. A second look has to say it is one (`rechecks`), so
-    # that a disagreement counts as a disagreement and not as one more reading.
+    # The feature was already read there. A second look has to name that reading (`rechecks`),
+    # so that a disagreement counts as a disagreement and not as one more reading.
     "already_read",
     "recheck_mismatch",
-    # Asked before in this run. Asking until the answer changes is not a check.
+    # Answered before in this run, or listed twice. Asking until the answer changes is not a
+    # check.
     "already_asked",
     "over_limit",
 ]
@@ -294,12 +295,14 @@ class LedgerEffect(StrEnum):
     """What one look did to the evidence."""
 
     ADDED = "added"
-    """A feature nobody had read there. One new observation."""
+    """A feature nobody had read there, though somebody may have tried. One new observation."""
     CONFIRMED = "confirmed"
     """The second look agrees. Nothing is added: the same photograph agreeing with itself is
-    not a second piece of evidence."""
+    not a second piece of evidence. A narrower value that would count for more than the reading
+    it narrows is no more than agreement either."""
     REFINED = "refined"
-    """The second look read a declared narrower value of the same thing. Added beside it."""
+    """The second look read a declared narrower value of the same thing. Added beside it, with
+    no better attachment and no more trust than that reading has."""
     CONTESTED = "contested"
     """The two looks disagree. Both stay in the packet and neither supports anything."""
     OWNERSHIP_LOWERED = "ownership_lowered"
@@ -332,14 +335,21 @@ class LedgerEntry(Contract):
     observation_id: Identifier | None = Field(
         default=None, description="The observation this look added, if it added one."
     )
-    rechecked_id: Identifier | None = None
+    rechecked_id: Identifier | None = Field(
+        default=None,
+        description=(
+            "The reading this look was compared with. The check may not have named it: a tree "
+            "and the loose part the uploader said is its own are one witness."
+        ),
+    )
     earlier_value: ValueToken | None = None
     value: ValueToken | None = None
     still_objects: bool = Field(
         default=False,
         description=(
             "The look took support away from a trusted reading. It counts for no tree now, "
-            "and still counts against the trees it does not fit."
+            "or only on the uploader's word, and still counts against the trees it does not "
+            "fit."
         ),
     )
 
@@ -352,6 +362,8 @@ class StopReason(StrEnum):
     NO_NEW_INFORMATION = "no_new_information"
     ROUND_BUDGET_SPENT = "round_budget_spent"
     SPEND_LIMIT_REACHED = "spend_limit_reached"
+    """Left out under a limit of the run. A shadow round is left out under any limit that is
+    set, `deadline_seconds` included, whether or not it was near."""
     NO_PHOTOGRAPHS = "no_photographs"
     UNUSABLE_RESPONSE = "unusable_response"
     PROVIDER_FAILED = "provider_failed"

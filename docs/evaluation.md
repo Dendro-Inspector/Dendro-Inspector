@@ -161,7 +161,8 @@ to another retry or an unconsumed recorded response produces `replay_unavailable
 a substituted reviewer answer or partial verdict. Each such record carries
 `replay_unavailable_reason`, the text report prints it, and the summary counts the reasons
 in `replay_unavailable_reasons`. Use neutral mode to compare final
-evidence admission independently of the original review route. Older traces without
+evidence admission independently of the original review route; it refuses some
+[investigated runs](#replay-of-an-investigated-run). Older traces without
 evidence history retain the limited reconstruction behavior described below.
 
 ### Replay under the settings a run recorded
@@ -190,7 +191,8 @@ dendro coverage-audit runs/saved/cases --replay --reviews recorded --settings re
 The first command asks whether today's code reproduces each stored answer; the second
 changes one policy and nothing else. Two recorded settings are never taken over: the
 shadow vision assessment, which is an extra model call that decides nothing, and the
-wall-clock deadline. A trace that records no settings is reported unavailable; it is not
+wall-clock deadline. A shadow investigation the deadline left out is not run in the replay
+either. A trace that records no settings is reported unavailable; it is not
 replayed under this environment's settings instead. Each record's `replay_settings` says
 which of the two it ran under.
 
@@ -655,10 +657,21 @@ overfitting: the fixtures are synthetic and the case documents a rule rather tha
 
 A run made with an [investigation](model-roles.md#adaptive-investigation-experimental)
 enabled replays under `--settings recorded --reviews recorded`: the recorded plans and probe
-reports are checked and merged again by today's code, so a change to those rules shows up
-offline. A neutral replay starts from the evidence the investigation left and makes no look.
+reports are checked and merged again by today's code, so a change to the merging rules shows
+up offline. A recorded reading answers one check and is cited by one id, so a record in which
+today's code accepts other checks than the run did, or gives a reading another id, is reported
+`replay_unavailable`. So is one in which a call of the investigation failed, because its
+response was not recorded. A failed `shadow` call does not prevent a replay: no round follows
+it, and the answer does not depend on it.
+A neutral replay starts from the evidence the investigation left and makes no look.
 Traces recorded with it off cannot show what an investigation would have found. Nobody made
 the looks, and no replay can invent them.
+
+A neutral replay hands that evidence back as an extraction, and does not apply the uploader's
+statements to it a second time. An extraction cannot carry a lowered reading that still rules
+a tree out, or a part credited on the uploader's word. A record whose evidence holds either is
+reported `replay_unavailable` in neutral mode: scored, it could name a tree the run had ruled
+out, or lose a name the run had earned.
 
 ## Count what stored runs lost
 
@@ -672,6 +685,12 @@ correction did not bring back, hypotheses refused by their card, cards the evide
 and nobody proposed, telling features unread on an organ in view, names resting on one
 photograph of several, and readings that cannot describe one tree. When a trace has an
 investigation, it also counts what the looks did. `--json-out` lists the items per record.
+
+A name rests on the distinguishing readings of the cards it came from: the ones the review
+ranked if the verdict was taken from a review, the admitted candidates if not. A species card
+counts for its genus and family too, so `acer` named from two maples, each told on a photograph
+of its own, rests on two. Readings that tell a tree only together count as well, for every
+combination of a card that is complete.
 
 The counts describe runs, not answers. A loss is not an error, a record without one can be
 wrong, and a lower count after a change does not show a better answer. Use it to choose what

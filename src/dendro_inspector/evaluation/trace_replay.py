@@ -53,9 +53,17 @@ What a trace does not carry is reconstructed conservatively and reported by
 * An investigation (trace schema 7) replays from its recorded plans and readings in
   ``recorded`` mode: code checks, merges and re-ranks them again, so a change to the
   evidence ledger can be measured. A round whose response was unusable was not recorded and
-  makes the route unavailable. ``neutral`` mode starts from the evidence the investigation
-  left and answers for the investigator with "nothing to check". A run recorded without an
-  investigation cannot be replayed with one: nobody made the looks.
+  makes the route unavailable, except in shadow mode, where no round follows it and no answer
+  depends on it. So does a round in which today's code accepts other checks than the run did,
+  because a reading is filed under the number of its check and answers no other question, or
+  gives a reading another id than the one it is cited by. ``neutral`` mode starts from the
+  evidence the investigation left and answers for the investigator with "nothing to check". A
+  run recorded without an investigation cannot be replayed with one: nobody made the looks.
+* Evidence an investigation left has no raw packet, so ``neutral`` mode hands the final
+  ledger back as the extraction and does not apply the uploader's statements to it again. An
+  extraction cannot carry what only code sets: a lowered reading that still rules a tree out,
+  or a part credited on the uploader's word. Evidence that holds either is unavailable in
+  ``neutral`` mode and replays in ``recorded`` mode.
 * A reviewer whose model a review plan did not call (``model_called: false``) left no
   response. A replay that reaches it with evidence history reports the route as unavailable
   rather than scripting a pass. The other direction is allowed: a replay run with adaptive
@@ -97,10 +105,13 @@ from dendro_inspector.config import (
     AppConfig,
     EscalationPolicy,
     GraphConfig,
+    InvestigationMode,
     ProviderConfig,
     Role,
 )
+from dendro_inspector.graph.executor import partial_trace_of
 from dendro_inspector.knowledge.evidence_hierarchy import project_observation
+from dendro_inspector.knowledge.evidence_ledger import question_key
 from dendro_inspector.observability.events import LEGACY_TRACE_SCHEMA_VERSION
 from dendro_inspector.observability.evidence_history import EvidenceRevision
 from dendro_inspector.providers.base import GRAPH_RETRY_INDEX
@@ -120,7 +131,7 @@ from dendro_inspector.schemas.input import (
     ImageRef,
     PartAttestation,
 )
-from dendro_inspector.schemas.investigation import InvestigationRecord
+from dendro_inspector.schemas.investigation import InvestigationRecord, StopReason
 
 #: Subject-id words that name a kind. Checked in order; the first hit wins.
 _KIND_WORDS: tuple[tuple[str, SubjectKind], ...] = (
@@ -173,6 +184,9 @@ _REVIEW_KEYS = {
     "arbiter": "arbiter:arbiter",
 }
 
+#: How an investigation round ends when one of its calls left no response to record.
+_RESPONSE_LOST = frozenset({StopReason.UNUSABLE_RESPONSE, StopReason.PROVIDER_FAILED})
+
 #: How a replay answers for the reviewers; see the module docstring.
 ReviewReplay = Literal["neutral", "recorded"]
 
@@ -180,11 +194,13 @@ ReviewReplay = Literal["neutral", "recorded"]
 ReplaySettings = Literal["configured", "recorded"]
 
 #: Recorded settings a replay never takes over: the shadow assessment is an extra model
-#: call that decides nothing, and a wall-clock limit means nothing to a scripted run.
+#: call that decides nothing, and a wall-clock limit means nothing to a scripted run. What
+#: the limit did to the route is kept: see :func:`config_as_recorded`.
 _NOT_REPLAYED_SETTINGS: dict[str, object] = {"vision_shadow": False, "deadline_seconds": None}
 
 #: Settings that cannot change which calls a scripted run makes, so a difference in one
-#: is never offered as the reason a recorded route was not followed.
+#: is never offered as the reason a recorded route was not followed. A deadline is, in a
+#: replay with a shadow investigation: that is the one stage it leaves out.
 _NOT_ROUTE_SETTINGS = frozenset(
     {
         "image_max_edge_px",
@@ -222,6 +238,10 @@ def config_as_recorded(
     ``graph_overrides`` are the caller's explicit choices for this replay (the policy
     under test) and win over the recorded value. Providers, prompts and knowledge stay the
     caller's: a replay scripts its own provider and reads today's cards.
+
+    A shadow investigation the recorded deadline left out is switched off: the replay has no
+    deadline that would leave it out again. One with a plan, in a trace from before a
+    deadline did that, is replayed.
     """
     escalation, graph = _recorded_settings(trace)
     if not escalation or not graph:
@@ -236,12 +256,17 @@ def config_as_recorded(
         raise ReplayUnavailableError(
             f"settings: the recorded settings do not fit this version ({fields})"
         ) from exc
+    replayed = dict(_NOT_REPLAYED_SETTINGS)
+    if (
+        recorded_graph.investigation is InvestigationMode.SHADOW
+        and recorded_graph.deadline_seconds is not None
+        and all(record.plan is None for record in investigations_from_trace(trace))
+    ):
+        replayed["investigation"] = InvestigationMode.OFF
     return config.model_copy(
         update={
             "escalation": recorded_escalation,
-            "graph": recorded_graph.model_copy(
-                update={**_NOT_REPLAYED_SETTINGS, **dict(graph_overrides or {})}
-            ),
+            "graph": recorded_graph.model_copy(update={**replayed, **dict(graph_overrides or {})}),
         }
     )
 
@@ -253,11 +278,14 @@ def _settings_hint(trace: Mapping[str, Any], config: AppConfig) -> str:
         "escalation": config.escalation.model_dump(mode="json"),
         "graph": config.graph.model_dump(mode="json"),
     }
+    not_route_settings = _NOT_ROUTE_SETTINGS
+    if config.graph.investigation is InvestigationMode.SHADOW:
+        not_route_settings -= {"deadline_seconds"}
     differing = [
         f"{group}.{name}"
         for group, recorded in (("escalation", escalation), ("graph", graph))
         for name, value in sorted(recorded.items())
-        if name not in _NOT_ROUTE_SETTINGS
+        if name not in not_route_settings
         and name in current[group]
         and current[group][name] != value
     ]
@@ -614,6 +642,13 @@ def _response_sequences(
             )
 
     for record in investigations_from_trace(trace):
+        if record.applied and record.stop_reason in _RESPONSE_LOST:
+            # Left out, the next round's response would be read as this one's. No round follows
+            # one that was only recorded: there the replay loses the call again.
+            raise ReplayUnavailableError(
+                f"investigation: round {record.round_index} ended in {record.stop_reason} "
+                "and its response was not recorded"
+            )
         # The plan as returned, refused checks included: code refuses them again.
         if record.plan is not None:
             sequences["primary:investigator"].append(
@@ -674,6 +709,38 @@ def _response_sequences(
     return sequences
 
 
+def _require_recorded_checks(
+    trace: Mapping[str, Any], replayed: Sequence[InvestigationRecord], hint: str
+) -> None:
+    """Refuse a replay that asked for other looks than the run made.
+
+    Checks are numbered in the order they are accepted, and a recorded reading knows its check
+    by that number alone. Where today's code accepts one more or one fewer, a reading would
+    answer a question it was not asked. The wording of a region may differ: it does not say
+    which question was asked. The candidates and reviews that followed cite a new reading by
+    its id, so today's code has to give it the same one.
+    """
+
+    def looks(record: InvestigationRecord) -> tuple[object, ...]:
+        return tuple((check.check_id, question_key(check)) for check in record.accepted)
+
+    def ids(record: InvestigationRecord) -> dict[str, str]:
+        return {row.check_id: row.observation_id for row in record.ledger if row.observation_id}
+
+    for recorded, now in zip(investigations_from_trace(trace), replayed, strict=False):
+        if looks(recorded) != looks(now):
+            raise ReplayUnavailableError(
+                f"investigation: round {recorded.round_index} accepts other checks than the "
+                f"recorded readings answer{hint}"
+            )
+        then, today = ids(recorded), ids(now)
+        if any(then[check_id] != today[check_id] for check_id in then.keys() & today.keys()):
+            raise ReplayUnavailableError(
+                f"investigation: round {recorded.round_index} files a reading under another id "
+                "than the recorded candidates and reviews cite"
+            )
+
+
 def _credited_without_statement(
     trace: Mapping[str, Any], history: Sequence[EvidenceRevision]
 ) -> bool:
@@ -684,6 +751,33 @@ def _credited_without_statement(
         row.get("attachment") == AttachmentStatus.USER_ATTESTED.value
         for row in trace.get("evidence_observations") or ()
     )
+
+
+def _merged_by_investigation(history: Sequence[EvidenceRevision]) -> bool:
+    """Whether code merged looks into the final evidence, so that no extraction returned it."""
+    return bool(history) and history[-1].origin == "investigation"
+
+
+def _lost_to_a_neutral_replay(
+    trace: Mapping[str, Any], history: Sequence[EvidenceRevision]
+) -> tuple[str, ...]:
+    """What the final evidence holds that a scripted extraction cannot carry.
+
+    Without the objections a replay could name a tree the run had ruled out. Without the
+    credited part it could lose a name the run had earned.
+    """
+    lost = []
+    if objections_from_trace(trace):
+        lost.append("objections: neutral replay cannot carry what a lowered reading rules out")
+    # A raw packet is credited again from the recorded statements. Merged evidence has none.
+    if _merged_by_investigation(history) and any(
+        observation.attachment is AttachmentStatus.USER_ATTESTED
+        for observation in history[-1].effective.observations
+    ):
+        lost.append(
+            "field_attestation: neutral replay cannot carry a part credited on the uploader's word"
+        )
+    return tuple(lost)
 
 
 def _recorded_attestations(history: Sequence[EvidenceRevision]) -> tuple[PartAttestation, ...]:
@@ -728,8 +822,7 @@ def replay_gaps(trace: Mapping[str, Any], reviews: ReviewReplay = "neutral") -> 
     if reviews != "recorded":
         if len(history) > 1:
             gaps.append("evidence_history: neutral replay uses only the final extraction")
-        if objections_from_trace(trace):
-            gaps.append("objections: neutral replay forgets what a disputed reading had ruled out")
+        gaps.extend(_lost_to_a_neutral_replay(trace, history))
         return tuple(gaps)
     if legacy:
         gaps.append(f"review_rounds: {MISSING_FROM_LEGACY_TRACE}")
@@ -777,6 +870,10 @@ def fixture_from_trace(
     """A fake-provider scenario that replays this trace; see the module docstring."""
     packet = _packet_payload(trace)
     history = evidence_history_from_trace(trace)
+    if reviews != "recorded" and (lost := _lost_to_a_neutral_replay(trace, history)):
+        raise ReplayUnavailableError(
+            "; ".join((*lost, "replay with the recorded reviews and settings"))
+        )
     if history:
         raw = history[-1].raw
         if raw is not None:
@@ -828,7 +925,7 @@ def replay_fidelity(record: StoredRecord) -> tuple[str, ...]:
     return tuple(mismatches)
 
 
-def _case_input(record: StoredRecord) -> CaseInput:
+def _case_input(record: StoredRecord, reviews: ReviewReplay = "neutral") -> CaseInput:
     context = record.trace.get("evidence_context") or {}
     referenced = {
         str(row["image_id"]) for row in record.trace["evidence_observations"] if row.get("image_id")
@@ -861,6 +958,10 @@ def _case_input(record: StoredRecord) -> CaseInput:
     for attestation in attestations:
         referenced.update(attestation.part_image_ids)
         referenced.update(attestation.tree_image_ids)
+    if reviews != "recorded" and _merged_by_investigation(history):
+        # The looks were merged after the statements had been applied. Applied again, a
+        # statement would credit a look the run did not.
+        attestations = ()
     images = sorted(referenced) or ["img-1"]
     return CaseInput(
         case_id="trace-replay",
@@ -887,13 +988,16 @@ async def replay(
     its own settings has already put its overrides in ``config``.
 
     Raises :class:`ReplayUnavailableError` for legacy traces without recorded reviews,
-    incomplete history, a trace without the settings it was asked to replay under, or a
-    graph route that cannot consume the recorded responses.
+    incomplete history, evidence a neutral replay cannot carry, a trace without the settings
+    it was asked to replay under, a graph route that cannot consume the recorded responses,
+    or an investigation that accepts other checks than the recorded one or files their
+    readings under other ids.
     """
     from dendro_inspector.runner import run_case
 
     if settings == "recorded":
         config = config_as_recorded(record.trace, config, graph_overrides)
+    hint = _settings_hint(record.trace, config) if settings == "configured" else ""
     fixture = fixture_from_trace(record.trace, reviews=reviews)
     with tempfile.TemporaryDirectory() as directory:
         fixtures = Path(directory)
@@ -906,13 +1010,15 @@ async def replay(
             }
         )
         try:
-            result = await run_case(_case_input(record), config=replay_config, root=root)
+            result = await run_case(_case_input(record, reviews), config=replay_config, root=root)
         except UnscriptedCallError as exc:
             if "response_sequences" not in fixture:
                 raise
-            hint = _settings_hint(record.trace, config) if settings == "configured" else ""
+            if (partial := partial_trace_of(exc)) is not None:
+                _require_recorded_checks(record.trace, partial.investigations, hint)
             raise ReplayUnavailableError(f"replay_route: {exc}{hint}") from exc
     if "response_sequences" in fixture:
+        _require_recorded_checks(record.trace, result.trace.investigations, hint)
         consumed = Counter(
             f"{call.role}:{call.node}"
             for event in result.trace.events
@@ -928,7 +1034,6 @@ async def replay(
         )
         for key, sequence in fixture["response_sequences"].items():
             if len(sequence) - consumed[key] > skipped[key]:
-                hint = _settings_hint(record.trace, config) if settings == "configured" else ""
                 raise ReplayUnavailableError(
                     f"replay_route: consumed {consumed[key]} of {len(sequence)} responses "
                     f"for {key}{hint}"

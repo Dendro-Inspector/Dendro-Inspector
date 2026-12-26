@@ -18,9 +18,12 @@ get entries.
   the hypotheses makes those looks, with close-ups cut from the original file, and code merges
   the readings: a repeated reading adds nothing, and two looks that disagree both stop
   counting for any tree, which the answer states. A look cannot clear a tree that a trusted
-  reading had ruled out. What a name needs is unchanged. A correction retry then
+  reading had ruled out. A look at a part you vouched for with `--attest-part` counts for the
+  tree you named, with the same cap, also where the extraction could read nothing there. What a
+  name needs is unchanged. A correction retry then
   looks again where the review asked instead of extracting everything anew. `shadow` runs and
-  records one round without changing the answer. `DENDRO_INVESTIGATION_ROUNDS` and
+  records one round without changing the answer; with a spend limit or a deadline set it leaves
+  the round out. `DENDRO_INVESTIGATION_ROUNDS` and
   `DENDRO_INVESTIGATION_MAX_CHECKS` bound it. Its effect on accuracy has not been measured;
   the comparison it needs is in `docs/specs/adaptive-investigation.md`. With it off, prompts,
   calls and answers are unchanged. Traces move to schema 7 (`investigations`, and `origin` on

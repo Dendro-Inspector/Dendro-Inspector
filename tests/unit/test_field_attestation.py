@@ -6,6 +6,7 @@ picked up beneath it that the extractor recorded as a separate detached part.
 
 from __future__ import annotations
 
+import asyncio
 import importlib.util
 import sys
 from pathlib import Path
@@ -20,12 +21,15 @@ from dendro_inspector.cli import _part_attestations
 from dendro_inspector.evaluation.trace_replay import (
     StoredRecord,
     _case_input,
+    replay,
     replay_gaps,
 )
 from dendro_inspector.knowledge.evidence_hierarchy import EvidenceTrust, observation_trust
+from dendro_inspector.nodes.evidence_probe import _reference_photo
 from dendro_inspector.nodes.field_attestation import (
     apply_part_attestations,
     attested_evidence_ids,
+    attested_parts,
 )
 from dendro_inspector.observability.trace import TraceRecorder
 from dendro_inspector.schemas.evidence import (
@@ -47,6 +51,7 @@ from dendro_inspector.schemas.input import (
     ImageRef,
     PartAttestation,
 )
+from dendro_inspector.schemas.investigation import EvidenceCheck
 
 REPO = Path(__file__).resolve().parents[2]
 TREE = "tree_1"
@@ -265,6 +270,67 @@ class TestWhichTree:
         assert outcomes[0].status is AttestationStatus.NO_TREE
 
 
+class TestWhatALaterLookMayCredit:
+    """The same statement, asked about a reading the extraction did not make."""
+
+    def _covered(
+        self, packet: EvidencePacket, *statements: PartAttestation
+    ) -> dict[tuple[str, str], str]:
+        attested, outcomes = apply_part_attestations(_case(*statements), packet)
+        return attested_parts(outcomes, attested)
+
+    def test_nothing_without_a_statement(self):
+        assert self._covered(_packet()) == {}
+
+    def test_the_named_photograph_also_when_nothing_there_was_credited(self):
+        assert self._covered(_packet(), _statement(parts=("img-3",))) == {
+            (TREE, "img-3"): TREE,
+            (LOOSE, "img-3"): TREE,
+        }
+
+    def test_a_part_the_extraction_could_not_credit_is_still_theirs(self):
+        stray = _obs("obs-stray", "leaf.shape", "broad_ovate", LOOSE, reliability=Reliability.LOW)
+        assert self._covered(_packet(stray), _statement()) == {
+            (TREE, "img-2"): TREE,
+            (LOOSE, "img-2"): TREE,
+        }
+
+    @pytest.mark.parametrize("tree", [("img-2",), ("img-1", "img-3")])
+    def test_a_statement_that_names_no_one_tree_covers_nothing(self, tree):
+        other = Subject(subject_id="tree_2", kind=SubjectKind.STANDING_TREE, image_ids=("img-3",))
+        assert self._covered(_packet(subjects=(other,)), _statement(tree=tree)) == {}
+
+    def test_an_identity_of_its_own_is_not_covered(self):
+        others = (
+            Subject(subject_id="tree_2", kind=SubjectKind.STANDING_TREE, image_ids=("img-2",)),
+            Subject(subject_id="log_1", kind=SubjectKind.LOG, image_ids=("img-2",)),
+            Subject(subject_id="cut_1", kind=SubjectKind.WOOD_SURFACE, image_ids=("img-2",)),
+            Subject(
+                subject_id="leaf_of_tree_2",
+                kind=SubjectKind.DETACHED_PART,
+                image_ids=("img-2",),
+                parent_subject_id="tree_2",
+            ),
+        )
+        covered = self._covered(_packet(subjects=others), _statement(parts=("img-3", "img-2")))
+        assert {subject_id for subject_id, _ in covered} == {TREE}
+
+    def test_of_two_statements_about_one_photograph_the_first_decides_for_the_part(self):
+        # As it does for a reading: once credited to one tree it is not moved to another.
+        other = Subject(subject_id="tree_2", kind=SubjectKind.STANDING_TREE, image_ids=("img-3",))
+        stray = _obs("obs-stray", "leaf.shape", "broad_ovate", LOOSE, reliability=Reliability.LOW)
+        covered = self._covered(
+            _packet(stray, subjects=(other,)),
+            _statement(tree=("img-3",)),
+            _statement(attestation_id="attest-2"),
+        )
+        assert covered == {
+            ("tree_2", "img-2"): "tree_2",
+            (LOOSE, "img-2"): "tree_2",
+            (TREE, "img-2"): TREE,
+        }
+
+
 class TestTheInputContract:
     def test_a_statement_must_name_photographs_of_this_case(self):
         with pytest.raises(ValidationError, match="does not hold"):
@@ -369,6 +435,26 @@ class TestTheTrace:
         assert statement.tree_image_ids == ("img-1",)
         assert not any(gap.startswith("field_attestation:") for gap in replay_gaps(trace))
 
+    def test_a_replay_does_not_apply_it_again_to_what_an_investigation_merged(
+        self, config, repo_root
+    ):
+        """The looks came after it. A second time, it would credit what the run did not."""
+        read, outcomes = apply_part_attestations(_case(_statement(parts=("img-3",))), _packet())
+        assert outcomes[0].status is AttestationStatus.NOTHING_CREDITED
+        look = _obs("look-1-1", "leaf.shape", "oval_entire_wavy_margin", TREE, image_id="img-3")
+        merged = read.model_copy(update={"observations": (*read.observations, look)})
+        recorder = TraceRecorder("investigated")
+        recorder.record_evidence(read, attestations=outcomes)
+        recorder.record_evidence(merged, origin="investigation")
+        trace = recorder.build().model_dump(mode="json")
+
+        record = StoredRecord("investigated", "inline", trace, (), False)
+        state = asyncio.run(replay(record, config=config, root=repo_root))
+
+        assert {o.observation_id: o.attachment for o in state.evidence.observations} == {
+            o.observation_id: o.attachment for o in merged.observations
+        }
+
     def test_a_credit_from_the_earlier_rule_is_reported_as_a_replay_gap(self):
         # Written before statements existed: credited on the field-context flag alone.
         attested, _ = apply_part_attestations(_case(_statement()), _packet())
@@ -380,3 +466,55 @@ class TestTheTrace:
         assert (
             _case_input(StoredRecord("earlier", "inline", trace, (), True)).part_attestations == ()
         )
+
+
+class TestProbeReference:
+    def _check(self, subject=TREE):
+        return EvidenceCheck(
+            check_id="c1-1", subject_id=subject, feature="leaf.shape", image_id="img-3"
+        )
+
+    @pytest.mark.parametrize(
+        "status", [AttachmentStatus.CONFIRMED_DETACHED, AttachmentStatus.UNKNOWN]
+    )
+    def test_uncredited_parts_cannot_turn_a_handful_of_leaves_into_a_tree(self, status):
+        extra = _obs(
+            "obs-extra",
+            "leaf.shape",
+            "ovate",
+            TREE,
+            image_id="img-2",
+            attachment=status,
+            reliability=Reliability.LOW,
+        )
+        packet, _ = apply_part_attestations(_case(_statement()), _packet(extra))
+        assert _reference_photo(packet, self._check(), frozenset(IMAGES)) == "img-1"
+        assert _reference_photo(packet, self._check(), frozenset({"img-2", "img-3"})) is None
+
+    @pytest.mark.parametrize(
+        "visible", [Visibility.CLEAR, Visibility.OBSCURED, Visibility.NOT_VISIBLE]
+    )
+    def test_only_independent_visible_evidence_can_establish_the_tree(self, visible):
+        trunk = _obs(
+            "obs-trunk", "trunk.form", "massive", TREE, image_id="img-2", visibility=visible
+        )
+        packet, _ = apply_part_attestations(_case(_statement()), _packet(trunk))
+        reference = _reference_photo(packet, self._check(), frozenset({"img-2", "img-3"}))
+        assert reference == ("img-2" if visible is Visibility.CLEAR else None)
+
+    def test_a_statement_still_applies_if_no_observation_could_be_credited(self):
+        extra = _obs(
+            "obs-unknown",
+            "leaf.shape",
+            "ovate",
+            TREE,
+            image_id="img-2",
+            attachment=AttachmentStatus.UNKNOWN,
+        )
+        packet = EvidencePacket(subjects=_packet().subjects, observations=(extra,))
+        packet, outcomes = apply_part_attestations(_case(_statement()), packet)
+        assert outcomes[0].status is AttestationStatus.NOTHING_CREDITED
+        assert _reference_photo(packet, self._check(), frozenset(IMAGES), outcomes) == "img-1"
+
+    def test_the_loose_part_can_still_be_its_own_reference(self):
+        assert _reference_photo(_packet(), self._check(LOOSE), frozenset(IMAGES)) == "img-2"

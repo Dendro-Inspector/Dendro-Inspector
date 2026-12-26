@@ -112,6 +112,9 @@ def test_an_age_specific_strong_rule_vetoes_at_its_own_age(knowledge):
     young = _obs("obs-2", LIFE_STAGE_FEATURE, "young")
 
     assert self_contradiction_hits(card, (young_rough, young)) == ("obs-1",)
+    # And after a second look disputed both of them.
+    disputed = _packet().with_objections((young_rough, young))
+    assert match_card(card, disputed, SUBJECT).self_contradiction_hits == ("obs-1",)
 
 
 def test_an_any_age_strong_rule_still_vetoes(knowledge):

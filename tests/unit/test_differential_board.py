@@ -6,6 +6,7 @@ import pytest
 
 from dendro_inspector.knowledge.blinding import names_a_taxon, taxon_names
 from dendro_inspector.knowledge.differential import MAX_QUESTIONS_PER_SUBJECT, build_board
+from dendro_inspector.knowledge.taxon_cards import card_value_vocabulary
 from dendro_inspector.schemas.candidates import Candidate, CandidateSet, SupportStrength
 from dendro_inspector.schemas.evidence import (
     AttachmentStatus,
@@ -55,7 +56,9 @@ def _ranked(subject_id, *taxa):
     )
 
 
-def _board(knowledge, observations, *, proposed=(), admitted=(), raised=(), subjects=("tree",)):
+def _board(
+    knowledge, observations, *, proposed=(), admitted=(), raised=(), subjects=("tree",), **more
+):
     packet = EvidencePacket(
         subjects=tuple(Subject(subject_id=s) for s in subjects), observations=observations
     )
@@ -66,6 +69,7 @@ def _board(knowledge, observations, *, proposed=(), admitted=(), raised=(), subj
         proposed=proposed,
         admitted=admitted,
         raised=raised,
+        **more,
     )
 
 
@@ -137,6 +141,13 @@ class TestQuestions:
         board = _board(knowledge, (SMOOTH,), admitted=(everything,))
         assert len(board.questions) == MAX_QUESTIONS_PER_SUBJECT
 
+    def test_the_bound_only_shortens_the_list(self, knowledge):
+        admitted = (_ranked("tree", *knowledge.available_taxon_ids()),)
+        listed = _board(knowledge, (SMOOTH, LEAF), admitted=admitted).questions
+        every = _board(knowledge, (SMOOTH, LEAF), admitted=admitted, question_limit=None).questions
+        assert len(every) > MAX_QUESTIONS_PER_SUBJECT
+        assert listed == every[:MAX_QUESTIONS_PER_SUBJECT]
+
     def test_no_hypothesis_leaves_nothing_to_ask(self, knowledge):
         assert _board(knowledge, ()).questions == ()
 
@@ -187,13 +198,61 @@ class TestNamesThatWouldGiveTheAnswerAway:
             "typical Fagus trunk",
             "between the oaks",
             "beeches on the left",
+            "under the mulberries",
+            "row of wild cherries",
             "horse chestnut leaf",
+            "beside a stone fruit tree",
             "leaf of Zelkova",
             "стовбур бука",
         ],
     )
     def test_are_caught(self, knowledge, text):
         assert names_a_taxon(text, taxon_names(knowledge, ("zelkova_serrata",)))
+
+    @pytest.mark.parametrize(
+        ("taxon", "text"),
+        [
+            ("zelkova_serrata", "leaf of Zelkova"),
+            ("zelkova-serrata", "leaf of Zelkova"),
+            ("japanese_zelkova", "leaf of Zelkova"),
+            ("siberian_elm", "under the elms"),
+            ("black_walnut", "by the walnut"),
+        ],
+    )
+    def test_the_tree_is_caught_however_an_id_without_a_card_names_it(self, knowledge, taxon, text):
+        """In Latin the first word is the genus, and in English the last one is."""
+        assert names_a_taxon(text, taxon_names(knowledge, (taxon,)))
+
+    def test_every_name_on_a_card_is_caught_in_the_singular_and_in_the_plural(self, knowledge):
+        def plural(name):
+            if name.endswith("y"):
+                return f"{name.removesuffix('y')}ies"
+            return f"{name}es" if name.endswith(("s", "x", "z", "ch", "sh")) else f"{name}s"
+
+        names = taxon_names(knowledge)
+        said = [wording for name in names for wording in (name, plural(name))]
+        assert "wild cherries" in said
+        assert [w for w in said if not names_a_taxon(f"left of the {w} by the gate", names)] == []
+        # By the whole name, and not only by a shorter one inside it.
+        assert names_a_taxon("row of wild cherries", frozenset({"wild cherry"}))
+
+    def test_a_common_name_used_as_an_id_costs_a_hint_and_no_look(self, knowledge):
+        """The first word of a model's id counts as a genus, so `black_walnut` makes "black" one."""
+        ids = (*knowledge.declared_names(), "nut_pine", "needle_juniper", "ring_cupped_oak")
+        names = taxon_names(knowledge, ids)
+        assert names_a_taxon("black furrows at chest height", names)
+        assert names_a_taxon("under the nut pine", names)
+        cards = knowledge.taxa(knowledge.available_taxon_ids())
+        assert [f for f in card_value_vocabulary(cards) if names_a_taxon(f, names)] == []
+
+    def test_the_word_tree_alone_names_none(self, knowledge):
+        names = taxon_names(knowledge, ("tree_of_heaven",))
+        assert not names_a_taxon("base of the tree, left side", names)
+        assert names_a_taxon("beside the tree of heaven", names)
+
+    def test_every_genus_with_a_card_counts_on_its_own(self, knowledge):
+        genera = {taxon_id.split("_")[0] for taxon_id in knowledge.available_taxon_ids()}
+        assert genera <= taxon_names(knowledge)
 
     @pytest.mark.parametrize(
         "text",
@@ -203,7 +262,32 @@ class TestNamesThatWouldGiveTheAnswerAway:
             "black furrows at chest height",
             "silver-grey zone near the top",
             "twig at the upper right edge",
+            "two cavities above a series of plates",
         ],
     )
     def test_plain_places_are_not(self, knowledge, text):
         assert not names_a_taxon(text, taxon_names(knowledge))
+
+
+@pytest.mark.parametrize(
+    ("taxon", "hint"),
+    [
+        ("serviceberries", "below the serviceberry"),
+        ("witchbushes", "on the witchbush"),
+        ("elms", "above an elm"),
+        ("japanese_zelkovas", "the zelkova on the left"),
+        ("snow-berries", "a snow berry bush"),
+        ("serviceberry", "leaf.serviceberries_like"),
+    ],
+)
+def test_probe_recognises_both_numbers_of_a_planned_name(knowledge, taxon, hint):
+    names = taxon_names(knowledge, (taxon,))
+    assert names_a_taxon(hint, names)
+    assert not names_a_taxon("near the elmwood serviceberrywood sign", names)
+
+
+def test_plural_names_do_not_hide_ordinary_feature_paths(knowledge):
+    names = taxon_names(knowledge, ("nut_pines", "tree_of_heaven", "needle_junipers"))
+    assert not names_a_taxon("nut.shell_surface", names)
+    assert not names_a_taxon("needles.count", names)
+    assert not names_a_taxon("top of the tree", names)

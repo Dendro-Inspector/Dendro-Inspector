@@ -25,6 +25,10 @@ tree's trunk:
   extractor could not place (``attachment: unknown`` — frame edge, background, a
   neighbouring branch), could not see, or did not trust stays where it was filed.
 
+A statement outlives the extraction. A photograph it names may be looked at again, and what
+that look reads of a part is covered by the same words on the same terms
+(``attested_parts``), whether or not the extraction read anything there it could credit.
+
 The general field-context flag (``CaseInput.user_has_field_context``) credits nothing here,
 and neither does submitting several photographs together: neither says which part belongs
 to which tree. Every statement leaves an ``AttestationOutcome``, so a credited reading can
@@ -38,7 +42,10 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 
-from dendro_inspector.knowledge.evidence_hierarchy import requires_attachment
+from dendro_inspector.knowledge.evidence_hierarchy import (
+    positive_observations_for,
+    requires_attachment,
+)
 from dendro_inspector.schemas.evidence import (
     AttachmentStatus,
     AttestationOutcome,
@@ -215,10 +222,35 @@ def _rebuilt(
     return EvidencePacket.model_validate(payload)
 
 
+def attested_parts(
+    outcomes: Iterable[AttestationOutcome], packet: EvidencePacket
+) -> dict[tuple[str, str], str]:
+    """Whose the parts in a photograph are by these statements, for readings made later.
+
+    From the subject a reading is asked about and its photograph to the tree it is credited
+    to. As above: the photographs a statement names, once it found its tree, for that tree
+    and for any loose part. Of two statements about one photograph the first decides.
+    """
+    loose = [
+        subject.subject_id
+        for subject in packet.subjects
+        if subject.parent_subject_id is None and subject.kind in _LOOSE_KINDS
+    ]
+    covered: dict[tuple[str, str], str] = {}
+    for outcome in outcomes:
+        tree = outcome.target_subject_id
+        if tree is None:
+            continue
+        for image_id in outcome.part_image_ids:
+            for subject_id in (tree, *loose):
+                covered.setdefault((subject_id, image_id), tree)
+    return covered
+
+
 def attested_evidence_ids(packet: EvidencePacket, subject_id: str) -> tuple[str, ...]:
-    """Observations credited to this subject on the uploader's word."""
+    """Observations counted for this subject on the uploader's word, disputed ones left out."""
     return tuple(
         observation.observation_id
-        for observation in packet.observations_for(subject_id)
+        for observation in positive_observations_for(packet, subject_id)
         if observation.attachment is AttachmentStatus.USER_ATTESTED
     )

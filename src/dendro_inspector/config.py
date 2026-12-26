@@ -239,10 +239,11 @@ class GraphConfig(Contract):
         description=(
             "Experimental. After candidates exist, a model that sees the open differential "
             "chooses what to look at again, and a second call that is not told the "
-            "hypotheses reads it. `shadow` records one round and changes nothing; `enabled` "
-            "merges the readings and re-ranks, and a correction retry then looks again "
-            "instead of extracting everything anew. What an answer needs before it may name "
-            "a taxon is the same in all three. Unmeasured: enable only for an evaluation."
+            "hypotheses reads it. `shadow` records one round and changes nothing, and runs "
+            "none under a spend limit or a deadline; `enabled` merges the readings and "
+            "re-ranks, and a correction retry then looks again instead of extracting "
+            "everything anew. What an answer needs before it may name a taxon is the same in "
+            "all three. Unmeasured: enable only for an evaluation."
         ),
     )
     investigation_rounds: int = Field(

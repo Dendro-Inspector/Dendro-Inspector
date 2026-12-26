@@ -251,8 +251,9 @@ A stage that does not fit is left out, and the run answers from what it has:
 - A retry that was asked for and not run goes to `abstain`, as when the retry budget is
   spent. The abstention's recorded cause is `spend_limit_reached`, not `retry_budget_spent`.
 - A round of investigation that does not fit is not started, and the run goes on to review
-  with the evidence it has. In `shadow` mode a round is not started under any limit, because
-  what it used could leave out a later stage and so change the answer. The trace records it.
+  with the evidence it has. In `shadow` mode a round is not started under any limit,
+  `deadline_seconds` included, because what it used could leave out a later stage, which
+  changes the answer, or miss the deadline, which loses it. The trace records it.
 - An arbiter call that was due and not made is recorded as an escalation with its reasons
   and `suppressed_by: [spend_limit_reached]`. This is the one suppressor that stands against
   a hard trigger, because it is an operator's ceiling and not a judgement that the call is
