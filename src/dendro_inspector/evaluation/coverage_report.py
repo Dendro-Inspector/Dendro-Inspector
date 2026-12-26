@@ -20,6 +20,8 @@ from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any
 
+from pydantic import ValidationError
+
 from dendro_inspector.config import AppConfig
 from dendro_inspector.evaluation.label_scoring import (
     Grade,
@@ -87,6 +89,8 @@ class RecordReport:
     replay_route: str | None = None
     replay_route_applied: bool = False
     replay_skipped_reviewers: tuple[str, ...] = ()
+    #: A damaged packet cannot be audited. Its stored decisions remain available for grading.
+    audit_unavailable_reason: str | None = None
 
 
 def _genus(knowledge: KnowledgeBase, taxon: str | None, resolution: str) -> str | None:
@@ -203,12 +207,27 @@ async def build_reports(
             continue
         if record is None:
             continue
-        packet = packet_from_trace(record.trace)
+        audit_reason = None
+        try:
+            packet = packet_from_trace(record.trace)
+        except (ReplayUnavailableError, ValidationError) as exc:
+            audit_reason = (
+                str(exc)
+                if isinstance(exc, ReplayUnavailableError)
+                else "evidence: invalid packet or investigation record"
+            )
+            audit = CoverageAudit(observations=())
+            mismatches: tuple[str, ...] = ()
+        else:
+            audit = audit_packet(packet, knowledge, _proposals(record))
+            mismatches = replay_fidelity(record)
         replayed: tuple[DecisionRow, ...] = ()
-        unavailable = False
-        reason: str | None = None
+        unavailable = with_replay and audit_reason is not None
+        reason = audit_reason if with_replay else None
         plan = None
-        if with_replay:
+        gaps: tuple[str, ...] = (reason,) if reason is not None else ()
+        if with_replay and not unavailable:
+            gaps = replay_gaps(record.trace, reviews)
             try:
                 state = await replay(
                     record,
@@ -241,8 +260,9 @@ async def build_reports(
             RecordReport(
                 case_id=record.case_id,
                 source=record.source,
-                audit=audit_packet(packet, knowledge, _proposals(record)),
-                fidelity_mismatches=replay_fidelity(record),
+                audit=audit,
+                audit_unavailable_reason=audit_reason,
+                fidelity_mismatches=mismatches,
                 stored=stored,
                 replayed=replayed,
                 label=reference.genus if reference is not None else None,
@@ -254,7 +274,7 @@ async def build_reports(
                     else None
                 ),
                 replay_reviews=reviews if with_replay else None,
-                replay_gaps=replay_gaps(record.trace, reviews) if with_replay else (),
+                replay_gaps=gaps,
                 replay_unavailable=unavailable,
                 replay_unavailable_reason=reason,
                 replay_settings=settings if with_replay else None,
@@ -345,6 +365,7 @@ def summarise(reports: tuple[RecordReport, ...]) -> dict[str, Any]:
             for report in reports
             if report.stored_grade is not None and report.replayed_grade is not None
         ],
+        "audit_unavailable": sum(1 for r in reports if r.audit_unavailable_reason),
         "replay_fidelity_mismatches": sum(1 for r in reports if r.fidelity_mismatches),
         "replay_unavailable": sum(1 for r in reports if r.replay_unavailable),
         # The first clause of each reason, so one cause repeated across records reads as one.
@@ -369,7 +390,12 @@ def render_text(reports: tuple[RecordReport, ...]) -> str:
     for report in reports:
         counts = Counter(o.status.value for o in report.audit.observations)
         lines.append(f"{report.case_id}  [{report.source}]")
-        lines.append("  observations: " + ", ".join(f"{k}={v}" for k, v in sorted(counts.items())))
+        if report.audit_unavailable_reason:
+            lines.append(f"  audit unavailable ({report.audit_unavailable_reason})")
+        else:
+            lines.append(
+                "  observations: " + ", ".join(f"{k}={v}" for k, v in sorted(counts.items()))
+            )
         for observation in report.audit.observations:
             if observation.status.value != "valid_and_supported":
                 lines.append(

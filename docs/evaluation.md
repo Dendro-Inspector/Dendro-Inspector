@@ -694,7 +694,23 @@ today's code accepts other checks than the run did, or gives a reading another i
 `replay_unavailable`. So is one in which a call of the investigation failed, because its
 response was not recorded. A failed `shadow` call does not prevent a replay: no round follows
 it, and the answer does not depend on it.
+
+Each recorded review must cite the latest evidence available at the end of its pass. A retry
+that adds nothing can review the same packet again. Each changed packet must match its
+investigation round. A preserved objection must identify both the accepted check and the
+original reading, including its photograph, feature and earlier value. A check of a loose
+part can refer to its tree's reading only when the uploader's statement links them.
+
+A packet audit can count readings from a partial history when it has no objections to
+restore. If a packet or a recorded objection fails validation, `coverage-audit` records
+`audit_unavailable_reason` and continues with the other cases. The stored answer remains
+available for grading. The damaged packet contributes no observation counts or replayed
+answer. The loss audit lists its file among the skipped inputs.
+
 A neutral replay starts from the evidence the investigation left and makes no look.
+If the rounds are missing, neutral replay can still use a complete history that shows each
+investigation only added readings and removed their features from the list of absences.
+Changes to earlier readings require the rounds so that objections can be accounted for.
 Traces recorded with it off cannot show what an investigation would have found. Nobody made
 the looks, and no replay can invent them.
 

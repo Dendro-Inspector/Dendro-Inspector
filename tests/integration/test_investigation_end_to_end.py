@@ -21,6 +21,7 @@ from dendro_inspector.evaluation.coverage_report import build_reports
 from dendro_inspector.evaluation.trace_replay import (
     ReplayUnavailableError,
     StoredRecord,
+    fixture_from_trace,
     packet_from_trace,
     replay,
     replay_gaps,
@@ -1321,6 +1322,29 @@ class TestReplay:
         assert state.investigations[1].ledger == live.state.investigations[1].ledger
         assert not any("raw_evidence" in gap for gap in replay_gaps(record.trace, "recorded"))
 
+    def test_a_review_cannot_move_between_revisions_of_the_same_pass(self, run):
+        live = run(
+            Models(
+                candidate_generator=[BEFORE, AFTER],
+                investigator=[ASK_FOR_THE_TRUNK, STOP],
+                evidence_probe=_read("fluted_muscular"),
+            )
+        )
+        trace = self._record(live).trace
+        assert [row["retry_index"] for row in trace["evidence_history"]] == [0, 0]
+        assert trace["review_rounds"][0]["evidence_revision"] == 2
+        trace["review_rounds"][0]["evidence_revision"] = 1
+        with pytest.raises(ReplayUnavailableError, match="review_rounds: revision 1"):
+            fixture_from_trace(trace, reviews="recorded")
+        assert any(gap.startswith("review_rounds:") for gap in replay_gaps(trace, "recorded"))
+
+    def test_a_review_cannot_borrow_the_evidence_its_correction_will_add(self, live):
+        trace = self._record(live).trace
+        assert [row["retry_index"] for row in trace["evidence_history"]] == [0, 1]
+        trace["review_rounds"][0]["evidence_revision"] = 2
+        with pytest.raises(ReplayUnavailableError, match="review_rounds: revision 2"):
+            fixture_from_trace(trace, reviews="recorded")
+
     def test_a_correction_that_found_nothing_replays_both_reviews_of_one_packet(
         self, run, config, repo_root
     ):
@@ -1509,6 +1533,128 @@ class TestReplay:
         assert state.decisions == disputed.state.decisions
         assert any(gap.startswith("objections:") for gap in replay_gaps(record.trace))
 
+    def test_only_a_neutral_replay_can_use_the_packets_alone_for_an_addition(self, run):
+        live = run(
+            Models(
+                evidence_extractor={**PACKET, "absent_features": ["trunk.form", "fruit.type"]},
+                investigator=[ASK_FOR_THE_TRUNK, STOP],
+                candidate_generator=[BEFORE, AFTER],
+                evidence_probe=_read("fluted_muscular"),
+            )
+        )
+        trace = dict(self._record(live).trace)
+        del trace["investigations"]
+        fixture = fixture_from_trace(trace)
+        packet = fixture["responses"]["primary:evidence_extractor"]
+        assert packet["absent_features"] == ["fruit.type"]
+        assert packet["observations"][-1]["observation_id"] == "look-1-1"
+        assert not any(gap.startswith("investigations:") for gap in replay_gaps(trace))
+        with pytest.raises(ReplayUnavailableError, match="investigations:"):
+            fixture_from_trace(trace, reviews="recorded")
+
+    @pytest.mark.parametrize("missing", ["investigations", "evidence_history"])
+    @pytest.mark.parametrize("reviews", ["recorded", "neutral"])
+    def test_a_disputed_reading_needs_the_round_and_the_packet_it_changed(
+        self, disputed, missing, reviews
+    ):
+        trace = dict(self._record(disputed).trace)
+        del trace[missing]
+        with pytest.raises(ReplayUnavailableError, match="investigations:"):
+            fixture_from_trace(trace, reviews=reviews)
+        assert any(gap.startswith("investigations:") for gap in replay_gaps(trace, reviews))
+
+    def test_a_round_cannot_cite_an_absent_packet_in_neutral_mode(self, disputed):
+        trace = self._record(disputed).trace
+        trace["investigations"][0]["evidence_revision"] = 99
+        with pytest.raises(ReplayUnavailableError, match="investigations:"):
+            fixture_from_trace(trace)
+
+    @pytest.mark.parametrize(
+        ("field", "other"),
+        [("subject_id", "neighbour"), ("image_id", "p1"), ("feature", "leaf.type")],
+    )
+    def test_a_dispute_must_belong_to_its_accepted_check(self, disputed, field, other):
+        trace = self._record(disputed).trace
+        trace["investigations"][0]["accepted"][0][field] = other
+        with pytest.raises(ReplayUnavailableError, match="objections:"):
+            fixture_from_trace(trace, reviews="recorded")
+
+    @pytest.mark.parametrize("rechecked", ["missing", "obs-2"])
+    @pytest.mark.parametrize("reviews", ["recorded", "neutral"])
+    def test_a_dispute_cannot_be_applied_to_a_missing_or_unrelated_reading(
+        self, disputed, reviews, rechecked
+    ):
+        trace = self._record(disputed).trace
+        trace["investigations"][0]["ledger"][0]["rechecked_id"] = rechecked
+        with pytest.raises(ReplayUnavailableError, match="objections:"):
+            fixture_from_trace(trace, reviews=reviews)
+        assert any(gap.startswith("objections:") for gap in replay_gaps(trace, reviews))
+
+    def test_an_identical_reading_on_another_tree_cannot_inherit_an_objection(self, run):
+        scene = _with_a_reading_against_beech("fruit.type", "acorn")
+        scene["subjects"].append(
+            {"subject_id": "neighbour", "kind": "standing_tree", "image_ids": ["p2"]}
+        )
+        scene["observations"].append(
+            _seen(
+                "other",
+                "fruit.type",
+                "acorn",
+                "p2",
+                subject_id="neighbour",
+                attachment="confirmed_attached",
+            )
+        )
+        live = run(
+            Models(
+                evidence_extractor=scene,
+                investigator=[{"checks": [_check("fruit.type", "p2", rechecks="obs-9")]}, STOP],
+                evidence_probe=_read("winged_samara"),
+            )
+        )
+        trace = self._record(live).trace
+        entry = trace["investigations"][0]["ledger"][0]
+        assert entry["still_objects"] and entry["rechecked_id"] == "obs-9"
+        entry["rechecked_id"] = "other"
+        reason = "objections: no matching original reading"
+        with pytest.raises(ReplayUnavailableError, match=reason):
+            packet_from_trace(trace)
+        for reviews in ("recorded", "neutral"):
+            with pytest.raises(ReplayUnavailableError, match=reason):
+                fixture_from_trace(trace, reviews=reviews)
+            assert any(gap.startswith(reason) for gap in replay_gaps(trace, reviews))
+
+    @pytest.mark.parametrize("prior_look", [False, True])
+    def test_a_dispute_can_follow_a_loose_part_to_the_tree_it_was_credited_to(
+        self, run, case, config, repo_root, prior_look
+    ):
+        # The doubtful reading keeps the part a separate subject after the fruit was credited.
+        margin = _seen(
+            "obs-4",
+            "leaf.margin",
+            "serrate",
+            "p2",
+            subject_id="in_the_hand",
+            attachment="confirmed_detached",
+            reliability="low",
+        )
+        plan = {"checks": [_check("fruit.type", "p2", subject_id="in_the_hand")]}
+        reply = _read("winged_samara", check_id="c2-1" if prior_look else "c1-1", **IN_A_HAND)
+        live = run(
+            Models(
+                evidence_extractor=_trunk_and_a_loose_part(_fruit(), margin),
+                investigator=[ASK_FOR_THE_TRUNK, plan, STOP] if prior_look else [plan, STOP],
+                evidence_probe=[_read("fluted_muscular"), reply] if prior_look else reply,
+            ),
+            given=case.model_copy(update={"part_attestations": (WORD,)}),
+        )
+        dispute = _rounds(live)[1 if prior_look else 0]
+        assert dispute.accepted[0].rechecks is None
+        assert dispute.ledger[0].rechecked_id == "obs-3"
+        assert dispute.ledger[0].still_objects
+        replayed = self._as_recorded(self._record(live), config, repo_root)
+        assert replayed.objections == live.state.objections
+
     def test_a_look_the_uploader_vouched_for_is_credited_again(self, run, case, config, repo_root):
         told = case.model_copy(update={"part_attestations": (WORD,)})
         live = run(_a_look_at_the_fruit(), given=told)
@@ -1604,3 +1750,31 @@ class TestReplay:
         assert report.replay_unavailable
         assert (report.replay_unavailable_reason or "").startswith("objections: ")
         assert report.replayed == ()
+
+    @pytest.mark.parametrize("with_replay", [True, False])
+    @pytest.mark.parametrize("damage", ["unrelated", "invalid"])
+    def test_a_damaged_objection_does_not_change_the_audit_of_other_cases(
+        self, disputed, tmp_path, config, repo_root, knowledge, with_replay, damage
+    ):
+        trace = self._record(disputed).trace
+        for name in ("good", "broken"):
+            if name == "broken":
+                trace["investigations"][0]["ledger"][0]["rechecked_id"] = (
+                    "missing" if damage == "unrelated" else "invalid id"
+                )
+            (tmp_path / f"{name}.json").write_text(
+                json.dumps({"case_id": name, "result": {"trace": trace}})
+            )
+        broken, good = asyncio.run(
+            build_reports(
+                [tmp_path], knowledge, config=config, root=repo_root, with_replay=with_replay
+            )
+        )
+        assert broken.case_id == "broken"
+        reason = "objections" if damage == "unrelated" else "evidence"
+        assert (broken.audit_unavailable_reason or "").startswith(f"{reason}: ")
+        assert broken.audit.observations == ()
+        assert broken.replay_unavailable == with_replay
+        assert broken.replayed_grade is None
+        assert good.audit.observations
+        assert good.audit_unavailable_reason is None

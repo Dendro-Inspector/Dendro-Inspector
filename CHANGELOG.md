@@ -173,6 +173,9 @@ get entries.
 - Reversing checks of a tree and a loose part attributed to it no longer changes which
   readings support the name. Repeating the same detail under both subjects counts once.
 
+- Offline replay flags a review tied to stale or future evidence and a dispute that lost
+  its original reading or accepted check. A retry can still review unchanged evidence.
+
 - When two trees look alike, the next-photo request now says which feature to show.
   For example, with pine and larch still in contention, it asks for the needle attachment.
   A general view is a fallback once the comparison has no specific view left to request.

@@ -60,7 +60,9 @@ What a trace does not carry is reconstructed conservatively and reported by
   evidence the investigation left and answers for the investigator with "nothing to check". A
   run recorded without an investigation cannot be replayed with one: nobody made the looks.
 * Evidence an investigation left has no raw packet, so ``neutral`` mode hands the final
-  ledger back as the extraction and does not apply the uploader's statements to it again. An
+  ledger back as the extraction and does not apply the uploader's statements to it again.
+  If no rounds were recorded, the packets alone must show that each merge only added
+  readings. A lowered reading could otherwise lose the objection it still carries. An
   extraction cannot carry what only code sets: a lowered reading that still rules a tree out,
   or a part credited on the uploader's word. Evidence that holds either is unavailable in
   ``neutral`` mode and replays in ``recorded`` mode.
@@ -110,7 +112,7 @@ from dendro_inspector.config import (
     Role,
 )
 from dendro_inspector.graph.executor import partial_trace_of
-from dendro_inspector.knowledge.evidence_hierarchy import project_observation
+from dendro_inspector.knowledge.evidence_hierarchy import project_observation, requires_attachment
 from dendro_inspector.knowledge.evidence_ledger import question_key
 from dendro_inspector.observability.events import LEGACY_TRACE_SCHEMA_VERSION
 from dendro_inspector.observability.evidence_history import EvidenceRevision
@@ -131,7 +133,7 @@ from dendro_inspector.schemas.input import (
     ImageRef,
     PartAttestation,
 )
-from dendro_inspector.schemas.investigation import InvestigationRecord, StopReason
+from dendro_inspector.schemas.investigation import EvidenceCheck, InvestigationRecord, StopReason
 
 #: Subject-id words that name a kind. Checked in order; the first hit wins.
 _KIND_WORDS: tuple[tuple[str, SubjectKind], ...] = (
@@ -436,6 +438,98 @@ def investigations_from_trace(trace: Mapping[str, Any]) -> tuple[InvestigationRe
     )
 
 
+def _only_added_readings(before: EvidencePacket, after: EvidencePacket) -> bool:
+    """A look may append readings and remove their features from the absent list."""
+    added = after.observations[len(before.observations) :]
+    if not added:
+        return False
+    read = {observation.feature for observation in added}
+    return after == before.model_copy(
+        update={
+            "observations": (*before.observations, *added),
+            "absent_features": tuple(f for f in before.absent_features if f not in read),
+        }
+    )
+
+
+def _same_witness(
+    check: EvidenceCheck, reading: Observation, history: Sequence[EvidenceRevision]
+) -> bool:
+    """Whether the check could address this subject at the end of the given history."""
+    if check.subject_id == reading.subject_id:
+        return True
+    if not requires_attachment(check.feature):
+        return False
+    from dendro_inspector.nodes.field_attestation import attested_parts
+
+    # Statements belong to the extraction and carry through all the looks that follow.
+    outcomes = next(
+        (row.attestations for row in reversed(history) if row.origin == "extraction"), ()
+    )
+    covered = attested_parts(outcomes, history[-1].effective)
+    tree = covered.get((check.subject_id, check.image_id))
+    return tree is not None and tree == covered.get((reading.subject_id, check.image_id))
+
+
+def _investigation_gap(
+    trace: Mapping[str, Any], history: Sequence[EvidenceRevision], reviews: ReviewReplay | None
+) -> str | None:
+    """A changed packet needs the round that changed it, including any objections."""
+    rounds = investigations_from_trace(trace)
+    # A packet audit can count observations and looks from a partial history.
+    # It only needs the round bindings when it restores an objection.
+    objecting = [
+        record
+        for record in rounds
+        if record.applied and any(entry.still_objects for entry in record.ledger)
+    ]
+    if reviews is None and not objecting:
+        return None
+    if any(not record.changed_evidence for record in objecting):
+        return "objections: unchanged round cannot lower a reading"
+    changes = [record for record in rounds if record.changed_evidence]
+    merged = [row for row in history if row.origin == "investigation"]
+    if len(changes) != len(merged):
+        if (
+            reviews == "neutral"
+            and not rounds
+            and all(
+                1 < row.revision <= len(history)
+                and _only_added_readings(history[row.revision - 2].effective, row.effective)
+                for row in merged
+            )
+        ):
+            return None
+        return "investigations: rounds do not match the recorded evidence revisions"
+    for record, revision in zip(changes, merged, strict=True):
+        prior = record.evidence_revision
+        if prior is None or not 1 <= prior < len(history) or prior != revision.revision - 1:
+            return f"investigations: round {record.round_index} cites the wrong evidence revision"
+        readings = {o.observation_id: o for o in history[prior - 1].effective.observations}
+        accepted = {check.check_id: check for check in record.accepted}
+        for entry in record.ledger:
+            if not entry.still_objects:
+                continue
+            check = accepted.get(entry.check_id)
+            if (
+                check is None
+                or check.subject_id != entry.subject_id
+                or check.image_id != entry.image_id
+                or check.feature != entry.feature
+            ):
+                return f"objections: no matching accepted check in round {record.round_index}"
+            reading = readings.get(entry.rechecked_id or "")
+            if (
+                reading is None
+                or reading.image_id != entry.image_id
+                or reading.feature != entry.feature
+                or reading.value != entry.earlier_value
+                or not _same_witness(check, reading, history[:prior])
+            ):
+                return f"objections: no matching original reading in round {record.round_index}"
+    return None
+
+
 def objections_from_trace(trace: Mapping[str, Any]) -> tuple[Observation, ...]:
     """Trusted readings an investigation lowered, as they stood before the look that did it."""
     history = {row.revision: row.effective for row in evidence_history_from_trace(trace)}
@@ -457,6 +551,8 @@ def packet_from_trace(trace: Mapping[str, Any]) -> EvidencePacket:
     Whoever admits candidates on it is held to the same objections the run was.
     """
     history = evidence_history_from_trace(trace)
+    if gap := _investigation_gap(trace, history, None):
+        raise ReplayUnavailableError(gap)
     if history:
         return history[-1].effective.with_objections(objections_from_trace(trace))
     return EvidencePacket.model_validate(_packet_payload(trace))
@@ -677,16 +773,23 @@ def _response_sequences(
             raise ReplayUnavailableError(
                 f"candidate_proposal: revision {revision_id} was not recorded"
             )
-        # A retry that found nothing new is reviewed again on the same evidence revision, so
-        # a review belongs to its round. The arbiter runs once, after the last of them.
-        round_index = int(recorded.get("round") or 1)
-        retry_index = (
-            round_index - 1
-            if recorded.get("stage") == "internal" and trace.get("investigations")
-            else int(trace.get("retries") or 0)
-            if trace.get("investigations")
-            else revision.retry_index
-        )
+        retry_index = revision.retry_index
+        if trace.get("investigations"):
+            # A pass may produce several revisions or keep the last one unchanged.
+            # Review sees the latest packet available at the end of that pass.
+            retry_index = (
+                int(recorded.get("round") or 1) - 1
+                if recorded.get("stage") == "internal"
+                else int(trace.get("retries") or 0)
+            )
+            latest = next(
+                (row.revision for row in reversed(history) if row.retry_index <= retry_index),
+                None,
+            )
+            if revision_id != latest:
+                raise ReplayUnavailableError(
+                    f"review_rounds: revision {revision_id} was not current at retry {retry_index}"
+                )
         for reviewer in recorded.get("reviewers") or ():
             name = str(reviewer.get("reviewer"))
             key = _REVIEW_KEYS.get(name)
@@ -812,6 +915,8 @@ def replay_gaps(trace: Mapping[str, Any], reviews: ReviewReplay = "neutral") -> 
         gaps.append("case_inputs: original user context and image files are not recorded")
         if history[-1].raw is None and reviews != "recorded":
             gaps.append("raw_evidence: not recorded; reconstructed from the final ledger")
+    if gap := _investigation_gap(trace, history, reviews):
+        gaps.append(gap)
     if _credited_without_statement(trace, history):
         gaps.append(
             "field_attestation: readings credited by the earlier field-context rule "
@@ -874,6 +979,8 @@ def fixture_from_trace(
     """A fake-provider scenario that replays this trace; see the module docstring."""
     packet = _packet_payload(trace)
     history = evidence_history_from_trace(trace)
+    if gap := _investigation_gap(trace, history, reviews):
+        raise ReplayUnavailableError(gap)
     if reviews != "recorded" and (lost := _lost_to_a_neutral_replay(trace, history)):
         raise ReplayUnavailableError(
             "; ".join((*lost, "replay with the recorded reviews and settings"))
