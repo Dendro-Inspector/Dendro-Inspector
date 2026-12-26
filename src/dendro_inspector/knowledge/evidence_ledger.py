@@ -314,6 +314,20 @@ def photographs_with_foreign_parts(
     )
 
 
+def refined_readings(
+    checks: Iterable[EvidenceCheck], entries: Iterable[LedgerEntry]
+) -> dict[str, str]:
+    """For each closer value a round added, the reading its look was pointed at."""
+    named = {check.check_id: check.rechecks for check in checks}
+    return {
+        entry.observation_id: origin
+        for entry in entries
+        if entry.effect is LedgerEffect.REFINED
+        and entry.observation_id is not None
+        and (origin := named.get(entry.check_id) or entry.rechecked_id) is not None
+    }
+
+
 def _disarmed(observation: Observation) -> Observation:
     return observation.model_copy(
         update={"visibility": Visibility.OBSCURED, "reliability": Reliability.LOW}
@@ -407,6 +421,13 @@ def _recheck(
     return LedgerEffect.CONFIRMED, earlier, None
 
 
+def _whose(reading: Observation, vouched: Mapping[tuple[str, str], str]) -> str:
+    """The witness behind a reading: a tree and the parts vouched for as its own are one."""
+    if not requires_attachment(reading.feature):
+        return reading.subject_id
+    return vouched.get((reading.subject_id, reading.image_id or ""), reading.subject_id)
+
+
 def _contradicted(
     closer: Observation,
     readings: Iterable[Observation],
@@ -418,16 +439,10 @@ def _contradicted(
     Added all the same, the value would answer that objection. A tree and the loose parts
     vouched for as its own are one witness, so a reading of either can object.
     """
-
-    def whose(reading: Observation) -> str:
-        if not requires_attachment(reading.feature):
-            return reading.subject_id
-        return vouched.get((reading.subject_id, reading.image_id or ""), reading.subject_id)
-
     return any(
         other.feature == closer.feature
         and other.image_id == closer.image_id
-        and whose(other) == whose(closer)
+        and _whose(other, vouched) == _whose(closer, vouched)
         and _was_read(other)
         and not vocabulary.compatible(closer.feature, closer.value, other.value)
         for other in readings
@@ -435,28 +450,64 @@ def _contradicted(
 
 
 def _duplicate_refinements(
+    checks: Sequence[EvidenceCheck],
     entries: Sequence[LedgerEntry],
     closer: Mapping[str, Observation],
     readings: Mapping[str, Observation],
+    *,
+    recorded: Collection[str],
+    refined: Mapping[str, str],
+    vouched: Mapping[tuple[str, str], str],
 ) -> set[str]:
-    """Keep one detail per original region, even when the checks describe it differently.
+    """The ``closer`` values that repeat a detail of one region. A detail counts once there.
 
     Two heights of one trunk can be independent. Repeating the same detail at the same
-    height cannot raise its trust. Break ties by the original id, independent of check order.
+    height cannot raise its trust. The region is that of the reading first looked at again:
+    the checks may word it differently. A part nobody could place on the tree is another one
+    than the part seen there.
+
+    What an earlier round added stands. Of one round's details the weakest is kept, and of
+    equal ones that of the look at the tree itself, independent of check order. A detail
+    counted on the uploader's word repeats any reading of it, under either name of the part.
     """
-    weakest: dict[tuple[str | None, ...], tuple[EvidenceTrust, str, str]] = {}
+    origins = {**refined, **refined_readings(checks, entries)}
+
+    def spot(reading: Observation) -> tuple[str | None, ...]:
+        first = reading
+        while (origin := readings.get(origins.get(first.observation_id, ""))) is not None:
+            first = origin
+        return reading.image_id, reading.feature, reading.value, first.region
+
+    def placed(reading: Observation) -> bool:
+        return reading.attachment not in (
+            AttachmentStatus.UNKNOWN,
+            AttachmentStatus.CONFIRMED_DETACHED,
+        )
+
+    before = [o for o in readings.values() if o.observation_id in recorded and _was_read(o)]
+    added = {(o.subject_id, placed(o), spot(o)) for o in before if o.observation_id in refined}
+    theirs = {(_whose(o, vouched), spot(o)) for o in before}
+    asked_of = {check.check_id: check.subject_id for check in checks}
+    weakest: dict[tuple[object, ...], tuple[EvidenceTrust, bool, str, str, str]] = {}
     for entry in entries:
-        if entry.observation_id is None or entry.rechecked_id is None:
-            continue
-        detail = closer.get(entry.observation_id)
+        detail = closer.get(entry.observation_id or "")
         if detail is None:
             continue
-        region = readings[entry.rechecked_id].region
-        key = (detail.subject_id, detail.image_id, detail.feature, detail.value, region)
-        rank = (observation_trust(detail), entry.rechecked_id, detail.observation_id)
-        if key not in weakest or rank < weakest[key]:
-            weakest[key] = rank
-    return set(closer) - {kept for _, _, kept in weakest.values()}
+        subject_id, where = detail.subject_id, spot(detail)
+        attested = detail.attachment is AttachmentStatus.USER_ATTESTED
+        place = (subject_id, placed(detail), where)
+        if place in added or (attested and (subject_id, where) in theirs):
+            continue
+        asked = asked_of[entry.check_id]
+        rank = (
+            observation_trust(detail),
+            asked != subject_id,
+            origins[detail.observation_id],
+            asked,
+            detail.observation_id,
+        )
+        weakest[place] = min(rank, weakest.get(place, rank))
+    return set(closer) - {rank[-1] for rank in weakest.values()}
 
 
 def _as_read(result: CheckResult, listed: Collection[str] | None) -> CheckResult:
@@ -483,6 +534,7 @@ def merge_results(
     closed: Mapping[str, Collection[str]] = MappingProxyType({}),
     vouched: Mapping[tuple[str, str], str] = MappingProxyType({}),
     foreign_parts: Collection[str] = (),
+    refined: Mapping[str, str] = MappingProxyType({}),
 ) -> LedgerOutcome:
     """Account for every accepted check and return the packet it leaves.
 
@@ -498,7 +550,8 @@ def merge_results(
     subject asked about and the photograph to their tree. A new reading they cover is filed
     under that tree, and its entry keeps the subject that was asked about. ``foreign_parts``
     names the photographs in which an earlier look found a part of something else: see
-    :func:`photographs_with_foreign_parts`.
+    :func:`photographs_with_foreign_parts`. ``refined`` holds what the rounds before this one
+    read closer: see :func:`refined_readings`.
     """
     readings = {observation.observation_id: observation for observation in evidence.observations}
     recorded = frozenset(readings)
@@ -614,32 +667,7 @@ def merge_results(
             else:
                 effect, new = LedgerEffect.ADDED, fresh
         if new is not None:
-            # The tree and the part may both refine one credited reading, in
-            # this round or in successive rounds. A matching detail filed under
-            # a loose part needs the same statement and original region.
-            if (
-                effect is LedgerEffect.REFINED
-                and new.attachment is AttachmentStatus.USER_ATTESTED
-                and any(
-                    prior.image_id == new.image_id
-                    and prior.feature == new.feature
-                    and prior.value == new.value
-                    and _was_read(prior)
-                    and (
-                        prior.subject_id == new.subject_id
-                        or (
-                            earlier is not None
-                            and prior.region == earlier.region
-                            and vouched.get((new.subject_id, check.image_id)) == new.subject_id
-                            and vouched.get((prior.subject_id, check.image_id)) == new.subject_id
-                        )
-                    )
-                    for prior in (*readings.values(), *closer.values())
-                )
-            ):
-                effect, new = LedgerEffect.CONFIRMED, None
-            else:
-                (closer if effect is LedgerEffect.REFINED else readings)[new.observation_id] = new
+            (closer if effect is LedgerEffect.REFINED else readings)[new.observation_id] = new
         # A reading this round added has ruled nothing out yet.
         objects = (
             earlier is not None
@@ -668,7 +696,9 @@ def merge_results(
     positions = {check.check_id: i for i, check in enumerate(checks)}
     entries.sort(key=lambda entry: positions[entry.check_id])
     read_there = (*readings.values(), *seen)
-    duplicates = _duplicate_refinements(entries, closer, readings)
+    duplicates = _duplicate_refinements(
+        checks, entries, closer, readings, recorded=recorded, refined=refined, vouched=vouched
+    )
     entries = [
         entry.model_copy(update={"effect": LedgerEffect.CONFIRMED, "observation_id": None})
         if entry.observation_id in closer

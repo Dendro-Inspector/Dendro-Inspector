@@ -94,6 +94,13 @@ LEAF = _seen(
 PACKET = _packet(BARK, LEAF)
 
 
+def _one_leaf_read_twice():
+    return [
+        _seen(key, "leaf.shape", "cordate", "p2", attachment="confirmed_attached", region="twig")
+        for key in ("obs-2", "obs-3")
+    ]
+
+
 def _ranked(*rows, subject_id="standing_tree"):
     return {
         "sets": [
@@ -1050,6 +1057,25 @@ class TestItEnds:
         result = run(models)
         assert _rounds(result)[1].rejected[0].reason == "already_asked"
         assert len(models.of("evidence_probe")) == 1
+
+    def test_nor_is_asking_about_the_same_leaf_by_its_other_reading(self, run):
+        """What the first look doubted, a later one cannot add again as a clear detail."""
+        read = [
+            _read("cordate_serrate", check_id=f"c{n}-1", attachment="confirmed_attached", **trust)
+            for n, trust in ((1, {"reliability": "low"}), (2, {}))
+        ]
+        models = Models(
+            evidence_extractor=_packet(BARK, *_one_leaf_read_twice()),
+            investigator=[
+                {"checks": [_check("leaf.shape", "p2", rechecks="obs-2", region="margin")]},
+                {"checks": [_check("leaf.shape", "p2", rechecks="obs-3", region="tip")]},
+            ],
+            evidence_probe=read,
+        )
+        first, second = _rounds(run(models))
+        assert first.ledger[0].effect is LedgerEffect.REFINED
+        assert second.ledger[0].effect is LedgerEffect.CONFIRMED
+        assert not second.changed_evidence
 
     def test_a_look_that_was_never_made_may_be_asked_for_again(self, run):
         models = Models(
